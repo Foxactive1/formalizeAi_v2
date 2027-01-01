@@ -7,6 +7,7 @@
 ![Groq](https://img.shields.io/badge/Groq-LLaMA%203.3-orange)
 ![Railway](https://img.shields.io/badge/Deploy-Railway-blueviolet?logo=railway)
 ![License](https://img.shields.io/badge/License-MIT-green)
+![CI](https://github.com/Foxactive1/formalizeAi_v2/actions/workflows/ci.yml/badge.svg)
 
 ---
 
@@ -25,6 +26,22 @@ Usuário → Entrevista conversacional → Orchestrator (até 3 ciclos)
 ```
 
 O **Orchestrator** gera o SDD, valida as 15 seções obrigatórias e avalia a qualidade com o **Scorer** (score 0–18). Se o threshold não for atingido, regenera automaticamente até 3 ciclos.
+
+---
+
+## 📄 Exemplo de saída
+
+SDD fictício completo, nas 15 seções obrigatórias e com **score 18/18** pelas regras
+heurísticas do Scorer: [docs/exemplo-sdd.md](docs/exemplo-sdd.md). Trecho:
+
+> ## 6. Arquitetura
+> Monolito modular (Flask) com PostgreSQL, fila de tarefas para lembretes e cache Redis
+> para horários livres. A Arquitetura prioriza simplicidade operacional: um único deploy,
+> módulos internos separados por domínio (agenda, pacientes, notificações).
+
+A interface web mínima fica em `templates/index.html` e conversa com as rotas reais
+`/api/projects`, `/api/projects/<nome>/chat` e `/api/projects/<nome>/regenerate-sdd`,
+mostrando o SDD gerado e o score.
 
 ---
 
