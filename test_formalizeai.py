@@ -8,7 +8,8 @@ from unittest.mock import patch, MagicMock
 
 sys.path.append(os.path.dirname(__file__))
 
-from config import REQUIRED_SECTIONS, QUALITY_THRESHOLD
+from config import REQUIRED_SECTIONS, QUALITY_THRESHOLD, SECTION_REQUIREMENTS, SYSTEM_PROMPT
+from prompt_engine import PromptEngine
 from validator import Validator
 from scorer import Scorer
 from orchestrator import Orchestrator, _extract_sdd
@@ -277,3 +278,67 @@ def test_models_endpoint(client):
     data = response.get_json()
     assert "models" in data
     assert "llama-3.3-70b-versatile" in data["models"]
+
+
+# -----------------------------------------------------------------------
+# 7. Contrato único de formato do SDD (prompt x validador)
+# -----------------------------------------------------------------------
+
+def test_contrato_cobre_exatamente_as_secoes_obrigatorias():
+    """Exigências por seção devem cobrir REQUIRED_SECTIONS, na mesma ordem."""
+    assert list(SECTION_REQUIREMENTS) == REQUIRED_SECTIONS
+
+
+def test_system_prompt_contem_todos_os_headers_exatos_na_ordem():
+    """O prompt deve informar os headers exatos que o Validator cobra."""
+    posicoes = [SYSTEM_PROMPT.index(header) for header in REQUIRED_SECTIONS]
+    assert posicoes == sorted(posicoes)
+
+
+def test_system_prompt_mantem_exigencias_de_profundidade():
+    """Contrato único não pode rebaixar o conteúdo mínimo pedido por seção."""
+    for trecho in (
+        "Critério de Aceitação",
+        "Métrica Alvo",
+        "erDiagram",
+        "sequenceDiagram",
+        "flowchart TD",
+        "Plano de Contingência",
+        "Consequências",
+    ):
+        assert trecho in SYSTEM_PROMPT
+
+
+def test_validador_aceita_documento_montado_do_contrato():
+    """Documento com os headers do contrato, na ordem, deve ser válido."""
+    sdd = "\n\n".join(f"{header}\nConteúdo da seção." for header in REQUIRED_SECTIONS)
+    result = Validator.validate(sdd)
+    assert result["valid"] is True
+    assert result["missing"] == []
+
+
+def test_exemplo_sdd_continua_valido():
+    """docs/exemplo-sdd.md deve continuar passando no Validator."""
+    caminho = os.path.join(os.path.dirname(__file__), "docs", "exemplo-sdd.md")
+    with open(caminho, encoding="utf-8") as f:
+        result = Validator.validate(f.read())
+    assert result["valid"] is True
+    assert result["missing"] == []
+
+
+def test_fix_prompt_lista_headers_exatos_faltantes():
+    """Correção deve nomear os headers exatos, não só o nome da seção."""
+    faltantes = ["## 9. Segurança", "## 14. Riscos"]
+    prompt = PromptEngine.fix_prompt({"valid": False, "missing": faltantes}, 8, 18)
+    for header in faltantes:
+        assert f"`{header}`" in prompt
+    # E reforça o contrato inteiro, para a regeneração não quebrar o resto.
+    for header in REQUIRED_SECTIONS:
+        assert header in prompt
+
+
+def test_force_generation_lista_headers_exatos():
+    """Geração forçada também deve carregar o contrato de formato."""
+    prompt = PromptEngine.force_generation()
+    for header in REQUIRED_SECTIONS:
+        assert header in prompt

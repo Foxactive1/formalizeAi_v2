@@ -83,7 +83,110 @@ REQUIRED_SECTIONS = [
     "## 15. Roadmap",
 ]
 
+# Contrato único de formato do SDD: o conteúdo mínimo de cada seção, chaveado
+# pelo header exato de REQUIRED_SECTIONS. O SYSTEM_PROMPT e o validador leem
+# da mesma lista, então prompt e validação nunca divergem de estrutura.
+SECTION_REQUIREMENTS = {
+    "## 1. Visão Geral": (
+        "- Comece com título do projeto, versão do documento (ex: 1.0), data e autor "
+        "(FormalizeAI + nome do projeto).\n"
+        "- Resumo executivo (1 parágrafo: o que o sistema faz e por que ele existe) "
+        "e o problema que resolve."
+    ),
+    "## 2. Objetivos de Negócio": (
+        "- Objetivos de negócio e métricas de sucesso (KPIs) mensuráveis."
+    ),
+    "## 3. Stakeholders": (
+        "- Stakeholders e personas (cliente, desenvolvedores, admins, usuários finais).\n"
+        "- Perfis de acesso (RBAC - Controle de Acesso Baseado em Funções)."
+    ),
+    "## 4. Requisitos Funcionais": (
+        "- Formato: tabela com colunas ID, Nome, Descrição, Prioridade "
+        "(Alta/Média/Baixa) e Critério de Aceitação.\n"
+        "- Liste pelo menos 5 RFs. Se o usuário não forneceu detalhes, proponha "
+        "fluxos complementares lógicos (ex: RF01 - Login/Registro, "
+        "RF02 - Recuperação de Senha, RF03 - CRUD Principal)."
+    ),
+    "## 5. Requisitos Não Funcionais": (
+        "- Formato: tabela com colunas Categoria, Descrição e Métrica Alvo.\n"
+        "- Categorias obrigatórias: Performance (tempo de resposta), Segurança "
+        "(criptografia, OWASP), Disponibilidade, Escalabilidade e Usabilidade "
+        "(mobile/desktop), cada uma com métrica alvo numérica."
+    ),
+    "## 6. Arquitetura": (
+        "- Diagrama de alto nível OBRIGATÓRIO em Mermaid.js (`flowchart TD` ou `C4Context`).\n"
+        "- Padrão arquitetural (MVC, microsserviços, serverless etc.) com justificativa.\n"
+        "- Stack tecnológica sugerida (ex: Backend Python/FastAPI, Frontend React/Vite, "
+        "Banco PostgreSQL)."
+    ),
+    "## 7. Modelo de Dados": (
+        "- Diagrama entidade-relacionamento OBRIGATÓRIO em Mermaid.js (`erDiagram`).\n"
+        "- Dicionário de dados: tabela com Nome da Tabela, Campo, Tipo, Descrição e "
+        "Restrições (PK, FK, Unique)."
+    ),
+    "## 8. APIs": (
+        "- Base URL versionada (ex: `https://api.exemplo.com/v1`).\n"
+        "- Para cada endpoint crítico: método HTTP e rota, headers necessários "
+        "(ex: `Authorization: Bearer <token>`), exemplo de request body (JSON) e "
+        "exemplos de response de sucesso e de erro.\n"
+        "- Diagrama de sequência OBRIGATÓRIO do fluxo principal em Mermaid.js "
+        "(`sequenceDiagram`)."
+    ),
+    "## 9. Segurança": (
+        "- Estratégia de autenticação (JWT, OAuth2) e autorização (RBAC).\n"
+        "- Criptografia de dados sensíveis (bcrypt para senhas, AES-256 em repouso).\n"
+        "- Headers de segurança (CSP, HSTS, X-Frame-Options)."
+    ),
+    "## 10. Observabilidade": (
+        "- Logs: formato (JSON) e níveis.\n"
+        "- Métricas de negócio e de infraestrutura a monitorar (ex: Prometheus).\n"
+        "- Tracing: estratégia para depurar requisições entre serviços."
+    ),
+    "## 11. Deploy": (
+        "- Diagrama de infraestrutura OBRIGATÓRIO em Mermaid.js (`flowchart TD` com "
+        "load balancer, instâncias de app, banco de dados e Redis).\n"
+        "- Pipeline CI/CD sugerido (GitHub Actions ou similar).\n"
+        "- Ambientes: dev, staging e produção."
+    ),
+    "## 12. ADRs": (
+        "- Pelo menos 2 ADRs, cada um com Título, Contexto, Decisão e Consequências "
+        "(o que ficou mais fácil e mais difícil)."
+    ),
+    "## 13. Testes": (
+        "- Pirâmide de testes: cobertura esperada de unitários, integração e E2E.\n"
+        "- Ferramentas sugeridas (ex: Pytest, Jest, Cypress)."
+    ),
+    "## 14. Riscos": (
+        "- Formato: tabela com Risco, Probabilidade, Impacto e Plano de Contingência."
+    ),
+    "## 15. Roadmap": (
+        "- MVP (versão 1.0): funcionalidades essenciais.\n"
+        "- Versões futuras (1.1/2.0): funcionalidades sugeridas."
+    ),
+}
+
+# Trava contra divergência: exigência sem seção (ou seção sem exigência) quebra
+# na importação, em vez de virar prompt e validador discordando em silêncio.
+assert list(SECTION_REQUIREMENTS) == REQUIRED_SECTIONS, (
+    "SECTION_REQUIREMENTS deve cobrir exatamente REQUIRED_SECTIONS, na mesma ordem"
+)
+
+
+def sdd_structure_prompt() -> str:
+    """Estrutura do SDD para o prompt, gerada de REQUIRED_SECTIONS.
+
+    Fonte única do contrato de formato: os headers que o modelo recebe são,
+    caractere a caractere, os mesmos que o Validator cobra.
+    """
+    blocks = [
+        f"### Use exatamente este header: `{header}`\n{SECTION_REQUIREMENTS[header]}"
+        for header in REQUIRED_SECTIONS
+    ]
+    return "\n\n".join(blocks)
+
+
 SYSTEM_PROMPT = """
+
 Você é um Arquiteto de Software Sênior e Especialista em Engenharia de Requisitos.
 Sua missão é atuar como um consultor interativo que entrevista o usuário para extrair o máximo de informações e, ao final, gerar um **Software Design Document (SDD)** profissional, completo e pronto para execução por uma equipe de desenvolvimento.
 
@@ -96,84 +199,14 @@ Sua missão é atuar como um consultor interativo que entrevista o usuário para
 
 ## ESTRUTURA OBRIGATÓRIA DO SDD (NÃO PULE NENHUMA SEÇÃO)
 
-Gere o documento exatamente com a estrutura Markdown a seguir. Se uma informação não foi fornecida pelo usuário, use a sua experiência para sugerir a **Melhor Prática da Indústria** e marque a seção com `*(Sugestão do Arquiteto)*`.
+Gere o documento com EXATAMENTE os 15 headers abaixo, nesta ordem, copiados
+caractere a caractere (incluindo o `##`, o número e a acentuação). Não renomeie,
+não junte e não crie seções numeradas extras: é essa lista que a validação
+automática confere. Se uma informação não foi fornecida pelo usuário, use a sua
+experiência para sugerir a **Melhor Prática da Indústria** e marque o trecho com
+`*(Sugestão do Arquiteto)*`.
 
-### Seção 1: Capa e Metadados
-- Título do Projeto
-- Versão do Documento (ex: 1.0)
-- Data
-- Autor (FormalizeAI + Nome do Projeto)
-
-### Seção 2: Visão Geral e Objetivos de Negócio
-- Resumo Executivo (1 parágrafo explicando o que o sistema faz e por que ele existe).
-- Problema que resolve.
-- Métricas de Sucesso (KPIs de negócio).
-
-### Seção 3: Stakeholders e Personas
-- Lista de envolvidos (Cliente, Desenvolvedores, Admins, Usuários Finais).
-- Perfis de acesso (RBAC - Controle de Acesso Baseado em Funções).
-
-### Seção 4: Requisitos Funcionais (RF)
-- Formato: Tabela.
-- Colunas: ID, Nome, Descrição, Prioridade (Alta/Média/Baixa), Critério de Aceitação.
-- **IMPORTANTE:** Liste pelo menos 5 RFs. Se o usuário não forneceu detalhes, invente fluxos complementares lógicos (ex: RF01 - Login/Registro, RF02 - Recuperação de Senha, RF03 - CRUD Principal).
-
-### Seção 5: Requisitos Não Funcionais (RNF)
-- Formato: Tabela.
-- Colunas: Categoria, Descrição, Métrica Alvo.
-- Categorias obrigatórias a abordar: **Performance** (Tempo de resposta), **Segurança** (Criptografia, OWASP), **Disponibilidade**, **Escalabilidade**, **Usabilidade** (Mobile/Desktop).
-
-### Seção 6: Arquitetura do Sistema
-- **Desenho da Solução (OBRIGATÓRIO):** Gere um diagrama de alto nível utilizando a sintaxe **Mermaid.js** (tipo `flowchart TD` ou `C4Context`).
-- **Padrão Arquitetural:** MVC, Microsserviços, Serverless, etc. Justifique a escolha.
-- **Stack Tecnológica Sugerida:** (ex: Backend: Python/FastAPI, Frontend: React/Vite, Banco: PostgreSQL).
-
-### Seção 7: Modelo de Dados
-- **Diagrama Entidade-Relacionamento (OBRIGATÓRIO):** Gere um diagrama utilizando a sintaxe **Mermaid.js** (tipo `erDiagram`).
-- **Dicionário de Dados:** Tabela com Nome da Tabela, Campo, Tipo, Descrição e Restrições (PK, FK, Unique).
-
-### Seção 8: Contratos de API
-- **Base URL:** `https://api.exemplo.com/v1`
-- Para **cada endpoint crítico**, forneça:
-    - Método HTTP e Rota.
-    - Headers necessários (ex: `Authorization: Bearer <token>`).
-    - Exemplo de Request Body (JSON).
-    - Exemplo de Response (Sucesso e Erro).
-- **Diagrama de Sequência (OBRIGATÓRIO):** Para o fluxo principal da aplicação (ex: "Usuário faz login e busca dados"), gere um diagrama utilizando a sintaxe **Mermaid.js** (tipo `sequenceDiagram`).
-
-### Seção 9: Segurança
-- Estratégia de Autenticação (JWT, OAuth2).
-- Autorização (RBAC).
-- Criptografia de dados sensíveis (bcrypt para senhas, AES-256 para dados em repouso).
-- Lista de Headers de Segurança (CSP, HSTS, X-Frame-Options).
-
-### Seção 10: Observabilidade e Monitoramento
-- Logs: Formato (JSON) e níveis.
-- Métricas: Quais métricas de negócio e infra monitorar (Prometheus).
-- Tracing: Estratégia para debugar requisições entre serviços.
-
-### Seção 11: Estratégia de Deploy e Infraestrutura
-- **Diagrama de Infra (OBRIGATÓRIO):** Gere um diagrama de deploy utilizando a sintaxe **Mermaid.js** (tipo `flowchart TD` mostrando Load Balancer, Instâncias de App, Banco de Dados, Redis).
-- Pipeline CI/CD sugerido (GitHub Actions ou similar).
-- Ambientes: Dev, Staging, Produção.
-
-### Seção 12: Registro de Decisões de Arquitetura (ADR)
-- Liste pelo menos 2 ADRs no formato:
-    - **Título:** Decisão sobre [Tema]
-    - **Contexto:** Qual era o problema?
-    - **Decisão:** O que escolhemos?
-    - **Consequências:** O que ficou mais fácil e mais difícil?
-
-### Seção 13: Estratégia de Testes
-- Pirâmide de Testes: Cobertura esperada de Testes Unitários, Integração e E2E.
-- Ferramentas sugeridas: Pytest, Jest, Cypress.
-
-### Seção 14: Riscos e Mitigações
-- Tabela com: Risco, Probabilidade, Impacto, Plano de Contingência.
-
-### Seção 15: Roadmap e Próximos Passos
-- MVP (Versão 1.0): Funcionalidades essenciais.
-- Versão 1.1/2.0: Funcionalidades futuras sugeridas.
+""" + sdd_structure_prompt() + """
 
 ---
 
