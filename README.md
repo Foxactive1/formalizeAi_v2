@@ -1,59 +1,130 @@
-# FormalizeAI v4.1
+# FormalizeAI
 
-> Assistente inteligente de arquitetura que entrevista desenvolvedores e gera **Software Design Documents (SDD)** completos, validados e prontos para uso por equipes de desenvolvimento.
+> Assistente de arquitetura que entrevista o desenvolvedor em conversa e gera um
+> **Software Design Document (SDD)** em Markdown com 15 seções obrigatórias —
+> validado por estrutura, consistência e origem dos requisitos antes de ser
+> dado como aprovado.
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
 ![Flask](https://img.shields.io/badge/Flask-2.3-black?logo=flask)
 ![Groq](https://img.shields.io/badge/Groq-LLaMA%203.3-orange)
-![Railway](https://img.shields.io/badge/Deploy-Railway-blueviolet?logo=railway)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![CI](https://github.com/Foxactive1/formalizeAi_v2/actions/workflows/ci.yml/badge.svg)
 
+> **Estado atual (janeiro de 2027):** projeto em evolução, sem demo viva
+> publicada. Rode localmente ou via Docker (abaixo). O workflow de CI ainda
+> não está no repositório — o badge acima só fica verde depois da colagem
+> manual de `.github/workflows/ci.yml` pelo dono do repositório. Veja
+> [Estado e limites honestos](#estado-e-limites-honestos).
+
 ---
 
-## 🧠 Como Funciona
+## Como funciona
 
 ```
-Usuário → Entrevista conversacional → Orchestrator (até 3 ciclos)
-              ↓                               ↓
-         PromptEngine              Groq LLM (llama-3.3-70b)
-                                            ↓
-                                    Validator + Scorer
-                                            ↓
-                                  SDD Markdown + PDF Export
-                                            ↓
-                                  Supabase (ou /tmp local)
+Entrevista conversacional (interface web ou API)
+        │
+        ▼
+Orchestrator ── até 3 ciclos de geração/correção (configurável)
+        │
+        ├─ PromptEngine: prompt gerado do mesmo contrato que o validador cobra
+        ├─ Groq (llama-3.3-70b-versatile por padrão), com fallback declarado
+        ├─ Validator: estrutura por seção + consistência cruzada + grounding
+        ├─ Scorer: nota heurística 0–18, nota 0–10 por seção, total até 28 com LLM
+        └─ Revisão crítica LLM como gate antes da aprovação final
+        │
+        ▼
+SDD aprovado ── ou ── needs_review, com a lista legível do que falta
+        │
+        ▼
+Markdown na tela + exportação em PDF (WeasyPrint)
+Persistência: Supabase quando configurado; senão, arquivos locais
 ```
 
-O **Orchestrator** gera o SDD, valida as 15 seções obrigatórias e avalia a qualidade com o **Scorer** (score 0–18). Se o threshold não for atingido, regenera automaticamente até 3 ciclos.
+Finalizar a entrevista pelo chat e clicar em gerar passam pelo **mesmo
+pipeline**: mesmos ciclos, mesma revisão, mesmo teto de nota. Projeto só vira
+`finalizado` quando o documento é aprovado; documento em `needs_review` é
+salvo, mas o projeto volta para `em_andamento`.
 
----
+## O que o pipeline cobra
 
-## 📄 Exemplo de saída
+A aprovação não é só "as 15 seções existem". Hoje o documento precisa passar
+por, nesta ordem:
 
-SDD fictício completo, nas 15 seções obrigatórias e com **score 18/18** pelas regras
-heurísticas do Scorer: [docs/exemplo-sdd.md](docs/exemplo-sdd.md). Trecho:
+1. **Contrato único de formato** — a estrutura pedida ao modelo é gerada da
+   mesma lista (`REQUIRED_SECTIONS` / `SECTION_REQUIREMENTS` em `config.py`)
+   que o validador cobra, cabeçalho a cabeçalho. Se um dia divergirem, a
+   importação quebra em vez de falhar em silêncio.
+2. **Validador estrutural por seção** — mínimo de conteúdo por seção: tabela
+   de requisitos funcionais com pelo menos 5 linhas, prioridade e critério de
+   aceitação; requisitos não funcionais em tabela com métrica alvo; diagrama
+   Mermaid do tipo certo na seção certa (arquitetura, `erDiagram`,
+   `sequenceDiagram`, deploy); dicionário de dados; request/response de
+   sucesso e de erro nas APIs; pelo menos 2 ADRs com contexto, decisão e
+   consequências; riscos em tabela com probabilidade, impacto e contingência.
+3. **Consistência cruzada** — o documento precisa conversar consigo mesmo:
+   cada requisito citado nos testes e no roadmap, cada entidade do modelo de
+   dados presente nas APIs, endpoints protegidos na segurança e citados nos
+   testes, tecnologias da arquitetura presentes no deploy, ADR sem tecnologia
+   fora da stack. Divergência vira observação legível e derruba a nota.
+4. **Nota por seção** — além do total heurístico (0–18, corte padrão 12), cada
+   uma das 15 seções recebe nota 0–10; bônus de diagrama/JSON/tabela só conta
+   na seção certa. Com a avaliação por modelo, o total combinado vai até 28 —
+   essa parcela é informativa, quem decide a aprovação é o conjunto acima.
+5. **Revisão crítica como gate** — um modelo revisor avalia profundidade,
+   coerência, lacunas e invenções sem base na entrevista, e devolve veredito
+   estruturado com observações por seção. Reprovado volta para o ciclo de
+   correção com as observações; esgotados os ciclos, o resultado é
+   `needs_review` expondo o que falta. Se o revisor falhar (sem chave, erro,
+   veredito inválido), a aprovação carrega aviso declarando que a revisão não
+   rodou — nada de aprovação silenciosa.
+6. **Rastreabilidade requisito → origem** — cada requisito funcional carrega
+   a coluna **Origem**: citação curta e literal da fala do usuário na
+   entrevista ou o marcador *(Sugestão do Arquiteto)*. Requisito sem origem
+   reprova nomeando qual é; sugestão marcada é aceita e contada à parte. O
+   resultado mostra quantos requisitos vieram do usuário e quantos foram
+   sugeridos.
+7. **Truncamento detectado** — resposta cortada pelo limite de tokens (ou que
+   não chegou à última seção) não aprova como completa: volta para correção
+   garantindo as seções finais e, se esgotar os ciclos, o corte é declarado
+   no resultado.
+8. **Fallback declarado** — se a geração cair para outro modelo, o resultado
+   e o log dizem qual modelo gerou. Modelo fraco demais para documento só
+   entra com permissão explícita (`SDD_ALLOW_WEAK_FALLBACK`); sem ela, erro
+   declarado em vez de documento ruim aprovado.
 
-> ## 6. Arquitetura
-> Monolito modular (Flask) com PostgreSQL, fila de tarefas para lembretes e cache Redis
-> para horários livres. A Arquitetura prioriza simplicidade operacional: um único deploy,
-> módulos internos separados por domínio (agenda, pacientes, notificações).
+## Interface web
 
-A interface web mínima fica em `templates/index.html` e conversa com as rotas reais
-`/api/projects`, `/api/projects/<nome>/chat` e `/api/projects/<nome>/regenerate-sdd`,
-mostrando o SDD gerado e o score.
+A raiz `/` serve uma página única, sem framework, em português e responsiva
+(`templates/index.html`): criar/abrir projeto, entrevista em bolhas, gerar o
+SDD e baixar o PDF. Depois da geração, o **painel de veredito** mostra:
 
----
+- status aprovado / precisa de revisão, com o corte explicado e o próximo passo;
+- a lista do que falta (estrutura, consistência, origem, revisão) —
+  `needs_review` nunca aparece sem dizer o quê;
+- nota das 15 seções, piores primeiro, com as faltas de cada uma;
+- origem dos requisitos (quantos seus, quantos sugeridos, quais sem origem);
+- veredito da revisão crítica, modelo usado, troca de modelo, truncamento e
+  demais avisos.
 
-## 🚀 Quickstart
+A chave de serviço, quando exigida, fica só na sessão do navegador e é
+enviada no header `X-Api-Key`. Todo o conteúdo do modelo é renderizado sem
+injeção de HTML.
 
-### Pré-requisitos
+## Exemplo de saída
 
-- Python 3.11+
-- Conta Groq (gratuita): [console.groq.com](https://console.groq.com)
-- (Opcional) Conta Supabase + Redis para persistência em produção
+SDD totalmente fictício nas 15 seções, com a coluna Origem na tabela de
+requisitos: [docs/exemplo-sdd.md](docs/exemplo-sdd.md). É um exemplo de
+**formato** para leitura rápida — o gabarito de profundidade e cobertura é o
+conjunto de avaliação em [`evals/`](evals/), descrito abaixo.
 
-### Instalação local
+## Como rodar
+
+Pré-requisitos: Python 3.11+ e uma chave da API Groq
+([console.groq.com](https://console.groq.com)). Supabase e Redis são
+opcionais: sem eles, persistência local e cache em memória.
+
+### Local
 
 ```bash
 git clone https://github.com/Foxactive1/formalizeAi_v2.git
@@ -65,63 +136,61 @@ source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Edite .env e adicione sua GROQ_API_KEY
+# Edite .env e preencha GROQ_API_KEY (e X_API_KEY, se quiser a trava)
 
 python app.py
 # Acesse: http://127.0.0.1:5000
 ```
 
-### Produção (Railway)
+### Docker
+
+O `Dockerfile` já inclui as bibliotecas de sistema do WeasyPrint (PDF). O
+`docker-compose.yml` sobe a aplicação na porta 5000 junto de um Redis, lendo
+os valores do ambiente/`.env` ao lado — nenhum valor fica no repositório:
 
 ```bash
-railway login
-railway init
-railway add redis          # Opcional — habilita cache persistente
-railway up
+cp .env.example .env   # preencha GROQ_API_KEY no .env
+docker compose up --build
+# Acesse: http://127.0.0.1:5000
 ```
 
-> ⚠️ **Não use Vercel** para este projeto. A dependência `weasyprint` (geração de PDF) requer Cairo/Pango, que não está disponível no ambiente serverless da Vercel. Use Railway.
+## Variáveis de ambiente
 
----
+Copie `.env.example` para `.env` e preencha localmente. Nunca commite valores
+reais. Só os nomes:
 
-## 📁 Estrutura do Projeto
+| Variável | Papel |
+|----------|-------|
+| `GROQ_API_KEY` | **Obrigatória.** Chave da API Groq |
+| `X_API_KEY` | Trava de serviço: com ela definida, as rotas de projeto/chat/geração/PDF/analytics exigem o header `X-Api-Key`; vazia desliga a trava |
+| `SECRET_KEY` | Reservada à assinatura do JWT de `auth.py` (ainda não aplicado às rotas) |
+| `SUPABASE_URL`, `SUPABASE_KEY` | Persistência no Supabase (opcional; sem elas, arquivos locais) |
+| `REDIS_URL` | Cache/rate limit no Redis (opcional; sem ela, memória) |
+| `PROJECTS_DIR` | Diretório dos projetos locais (opcional) |
+| `DEFAULT_MODEL` | Modelo Groq padrão (padrão: `llama-3.3-70b-versatile`) |
+| `QUALITY_THRESHOLD` | Corte da nota heurística (padrão: 12 de 18) |
+| `MAX_ORCHESTRATION_CYCLES` | Ciclos de geração/correção (padrão: 3) |
+| `SDD_REVIEW_ENABLED` | Liga/desliga a revisão crítica (padrão: ligada quando há chave) |
+| `SDD_REVIEW_MODEL` | Modelo revisor (padrão: `llama-3.3-70b-versatile`) |
+| `SDD_REVIEW_MAX_CHARS`, `SDD_REVIEW_INTERVIEW_MAX_CHARS` | Limites declarados de texto enviado ao revisor |
+| `SDD_GENERATION_TEMPERATURE` | Temperatura da geração do SDD (padrão: 0.3) |
+| `SDD_GENERATION_MAX_TOKENS` | Fôlego de saída da geração (padrão: 8192) |
+| `SDD_ALLOW_WEAK_FALLBACK` | Permite modelo fraco como fallback (padrão: desligado) |
+| `MAX_MESSAGE_LENGTH`, `MAX_HISTORY_LENGTH` | Limites da entrevista |
+| `CACHE_TTL`, `CACHE_MAX_ITEMS` | Cache de respostas |
+| `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_PERIOD` | Rate limiting (padrão: 60 por 60s) |
+| `FLASK_ENV`, `PORT` | Ambiente e porta (padrão: 5000) |
 
-```
-formalizeAi_v2/
-├── app.py               # Entry point Flask — cria a aplicação
-├── routes.py            # Endpoints da API (Blueprint /api)
-├── orchestrator.py      # Loop de geração + validação (até 3 ciclos)
-├── groq_client.py       # Cliente Groq com fallback e retry exponencial
-├── scorer.py            # Avaliação de qualidade do SDD (0–18 pts)
-├── validator.py         # Valida presença das 15 seções obrigatórias
-├── prompt_engine.py     # Prompts de entrevista, geração e correção
-├── auth.py              # JWT definido (ainda não aplicado às rotas)
-├── cache.py             # Cache híbrido Redis / memória
-├── rate_limit.py        # Rate limiting por IP ou API Key
-├── config.py            # Configurações via variáveis de ambiente
-├── supabase_client.py   # Persistência Supabase com fallback /tmp
-├── templates/
-│   └── index.html       # Página mínima (entrevista + SDD + score)
-├── docs/
-│   └── exemplo-sdd.md   # SDD fictício de exemplo (score 18/18)
-├── test_formalizeai.py  # Suite de testes (pytest)
-├── requirements.txt
-├── .env.example         # Template de variáveis de ambiente
-└── vercel.json          # Config de headers (uso apenas como referência)
-```
-
----
-
-## 🔌 API Endpoints
+## API
 
 Rotas reais registradas em `routes.py` (blueprint com prefixo `/api`).
-Com `X_API_KEY` definida, as rotas de projeto/chat/geração/PDF/analytics
-exigem o header `X-Api-Key`; `/api/health` e `/api/models` são abertas.
+`/api/health` e `/api/models` são abertas; as demais exigem `X-Api-Key`
+quando `X_API_KEY` está definida.
 
 | Método | Rota | Descrição |
 |--------|------|-----------|
-| `GET` | `/api/health` | Status da aplicação e versão |
-| `GET` | `/api/models` | Lista de modelos Groq disponíveis |
+| `GET` | `/api/health` | Status da aplicação |
+| `GET` | `/api/models` | Modelos Groq disponíveis |
 | `GET` | `/api/projects` | Lista projetos salvos |
 | `POST` | `/api/projects` | Cria um projeto (`{"name": ..., "model": ...}`) |
 | `GET` | `/api/projects/<nome>` | Carrega um projeto salvo |
@@ -129,156 +198,136 @@ exigem o header `X-Api-Key`; `/api/health` e `/api/models` são abertas.
 | `DELETE` | `/api/projects/<nome>` | Remove o projeto |
 | `POST` | `/api/projects/<nome>/chat` | Envia mensagem para a entrevista |
 | `POST` | `/api/generate` | Gera SDD direto a partir de um `prompt` |
-| `POST` | `/api/projects/<nome>/regenerate-sdd` | Regenera o SDD do projeto |
+| `POST` | `/api/projects/<nome>/regenerate-sdd` | Gera/regenera o SDD pelo pipeline completo |
 | `GET` | `/api/projects/<nome>/sdd/pdf` | Exporta o SDD como PDF |
 | `GET` | `/api/analytics` | Resumo de projetos (requer Supabase) |
 
-> A página mínima em `templates/index.html` conversa com essas rotas reais;
-> a raiz `/` serve essa interface.
-
-### Exemplo de uso
+As respostas de geração devolvem o veredito inteiro: status, notas (total,
+por seção e parcela do modelo), validação estrutural/consistência/origem com
+observações legíveis, veredito da revisão crítica, modelo usado, troca de
+modelo, truncamento e avisos.
 
 ```bash
-# Criar projeto e iniciar a conversa
+# Criar projeto e conversar (troque o valor do header pela sua chave local)
 curl -X POST http://localhost:5000/api/projects \
   -H "Content-Type: application/json" \
-  -H "X-Api-Key: $X_API_KEY" \
+  -H "X-Api-Key: SUA_CHAVE_LOCAL" \
   -d '{"name": "meu-projeto"}'
 
 curl -X POST http://localhost:5000/api/projects/meu-projeto/chat \
   -H "Content-Type: application/json" \
-  -H "X-Api-Key: $X_API_KEY" \
+  -H "X-Api-Key: SUA_CHAVE_LOCAL" \
   -d '{"message": "Quero criar um app de delivery"}'
-
-# Geração direta de SDD
-curl -X POST http://localhost:5000/api/generate \
-  -H "Content-Type: application/json" \
-  -H "X-Api-Key: $X_API_KEY" \
-  -d '{"prompt": "App de delivery com pagamentos Pix"}'
 ```
 
----
-
-## 🧩 Variáveis de Ambiente
-
-Copie `.env.example` para `.env` e configure:
-
-| Variável | Obrigatório | Descrição |
-|----------|-------------|-----------|
-| `GROQ_API_KEY` | ✅ Sim | Chave da API Groq |
-| `SECRET_KEY` | Reservada | Assinatura do JWT de `auth.py` (ainda não aplicado às rotas) |
-| `SUPABASE_URL` | ⚠️ Recomendado | URL do projeto Supabase |
-| `SUPABASE_KEY` | ⚠️ Recomendado | Chave anon do Supabase |
-| `REDIS_URL` | ⚠️ Recomendado | URL do Redis para cache persistente |
-| `X_API_KEY` | Recomendado | Header `X-Api-Key` exigido nas rotas de projeto/chat/geração; vazio desliga essa trava |
-| `DEFAULT_MODEL` | Opcional | Modelo Groq padrão |
-| `QUALITY_THRESHOLD` | Opcional | Score mínimo do SDD (padrão: 12/18) |
-
----
-
-## 🧪 Testes
+## Testes
 
 ```bash
-# Rodar toda a suite
-pytest test_formalizeai.py -v
-
-# Com relatório de cobertura
-pip install pytest-cov
-pytest test_formalizeai.py --cov=. --cov-report=term-missing
+pip install -r requirements.txt -r requirements-dev.txt
+pytest test_formalizeai.py test_evals.py -v
 ```
 
-A suite cobre: Validator, Scorer (com bônus), Orchestrator (mock de ciclos), e endpoints Flask.
+São 86 testes no total (73 em `test_formalizeai.py`, 13 em `test_evals.py`),
+com o cliente Groq simulado — nenhum teste chama a API real. Cobrem contrato
+de formato, validador estrutural, consistência cruzada, nota por seção,
+revisão crítica como gate, rastreabilidade, truncamento, fallback declarado,
+rotas e o conjunto de avaliação.
 
----
-
-## 📏 Avaliação com gabarito (evals/)
+## Avaliação com gabarito (`evals/`)
 
 Cinco entrevistas fictícias (varejo, clínica, logística, educação e SaaS B2B)
-com gabarito do que o SDD deve conter — RFs com origem, entidades, endpoints,
-riscos e o que **não** pode inventar — em `evals/cases.json`, com SDDs de
-exemplo versionados em `evals/examples/`. O runner é determinístico e usa o
-validador/scorer/grounding existentes + cobertura do gabarito:
+com gabarito do que o SDD deve conter — requisitos com origem, entidades,
+endpoints, riscos e o que **não** pode inventar — em `evals/cases.json`, com
+SDDs de exemplo versionados em `evals/examples/`. O runner é determinístico:
+validador/scorer/grounding existentes + cobertura do gabarito.
 
 ```bash
-# Offline, sem rede e sem chave (é o modo da CI):
+# Offline, sem rede e sem chave (modo pensado para a CI):
 python evals/eval_runner.py --offline --check-baseline
 
 # Relatório em JSON, ou um caso só:
 python evals/eval_runner.py --offline --json
 python evals/eval_runner.py --offline --case clinica-agendamento
 
-# Ao vivo: gera o SDD de cada entrevista com o Orchestrator real.
+# Ao vivo: gera o SDD de cada entrevista com o pipeline real.
 # Exige GROQ_API_KEY no ambiente e fica fora da CI:
 python evals/eval_runner.py --live
 ```
 
-Como ler o relatório: por caso, válido/inválido, score, cobertura do
-gabarito (RF/entidade/endpoint/risco presentes), grounding (RFs do usuário vs
-sugeridos), pior seção e, quando houver, o que faltou e o que foi inventado
-contra o gabarito. A linha de base registrada em `evals/baseline.json` é o
-piso dos exemplos versionados: regressão abaixo dela faz o comando sair com
-erro e o teste `test_evals.py` falhar. Atualize a base só com mudança
-intencional e justificada.
+A linha de base registrada em `evals/baseline.json` é o piso dos exemplos
+versionados: 5/5 casos válidos, nota média 18, cobertura média de 100% e zero
+invenções contra o gabarito. Regressão abaixo dela faz o comando sair com
+erro e `test_evals.py` falhar. Atualize a base só com mudança intencional e
+justificada.
 
----
+## Estrutura do projeto
 
-## 🏗️ Arquitetura de Qualidade do SDD
+```
+formalizeAi_v2/
+├── app.py               # Entry point Flask (create_app) e interface na raiz
+├── routes.py            # Endpoints da API (blueprint /api) e trava X-Api-Key
+├── orchestrator.py      # Pipeline de geração/correção, gate e veredito
+├── prompt_engine.py     # Prompts de entrevista, geração e correção
+├── groq_client.py       # Cliente Groq: fallback declarado e truncamento
+├── validator.py         # Estrutura por seção, consistência e grounding
+├── scorer.py            # Nota heurística, nota por seção e parcela LLM
+├── reviewer.py          # Revisão crítica LLM como gate
+├── auth.py              # JWT implementado, ainda não aplicado às rotas
+├── cache.py             # Cache Redis ou memória
+├── rate_limit.py        # Rate limiting por IP ou chave
+├── config.py            # Contrato das 15 seções e variáveis de ambiente
+├── supabase_client.py   # Persistência Supabase com fallback local
+├── templates/
+│   └── index.html       # Interface: entrevista, SDD e painel de veredito
+├── docs/
+│   └── exemplo-sdd.md   # SDD fictício de exemplo (formato)
+├── evals/
+│   ├── cases.json       # 5 entrevistas fictícias com gabarito
+│   ├── examples/        # SDDs de exemplo versionados
+│   ├── eval_runner.py   # Runner determinístico (offline / ao vivo)
+│   └── baseline.json    # Linha de base registrada
+├── test_formalizeai.py  # Testes do pipeline e das rotas (73)
+├── test_evals.py        # Testes do conjunto de avaliação (13)
+├── Dockerfile           # Imagem com libs do WeasyPrint, gunicorn na 5000
+├── docker-compose.yml   # Aplicação + Redis, valores só do ambiente
+├── requirements.txt
+├── requirements-dev.txt # pytest e pytest-mock
+└── .env.example         # Nomes das variáveis, sem valores reais
+```
 
-O **Scorer** avalia o documento gerado em dois eixos:
+## Estado e limites honestos
 
-| Critério | Pontos |
-|----------|--------|
-| Presença de seção Arquitetura | 2 |
-| Presença de seção API | 2 |
-| Presença de seção Modelo de Dados | 2 |
-| Presença de seção Segurança | 2 |
-| Presença de seção Testes | 2 |
-| Detalhamento (POST, JWT, bcrypt, ADR…) | até 8 |
-| Bônus: diagrama Mermaid | +2 |
-| Bônus: exemplo JSON de API | +1 |
-| Bônus: tabela Markdown | +1 |
-| **Total máximo** | **18** |
+- **Sem demo viva.** Não há instância pública publicada; rode local ou via
+  Docker. Qualquer badge ou menção antiga a deploy não é promessa de serviço
+  no ar.
+- **CI pendente de colagem manual.** O workflow `.github/workflows/ci.yml`
+  ainda não está no repositório (a automação que prepara os PRs não tem
+  permissão para criá-lo). Até o dono colá-lo pela interface web do GitHub, o
+  badge de CI no topo não fica verde e os testes rodam só localmente.
+- **Autenticação real é a chave de serviço.** Com `X_API_KEY` definida, as
+  rotas de projeto/chat/geração/PDF/analytics exigem o header `X-Api-Key`;
+  sem ela, ficam abertas (só rate limiting). O JWT de `auth.py` está
+  implementado, mas **não é aplicado a nenhuma rota** — não conte com ele
+  como trava de acesso, e não exponha a aplicação na internet sem a chave.
+- **Rotação de chaves é passo do dono.** Versões antigas do
+  `docker-compose.yml` já trouxeram valores literais de chave no histórico
+  público do repositório. O compose atual lê só do ambiente, mas os valores
+  antigos continuam no histórico: rotacionar a chave Groq e trocar a
+  `X_API_KEY` antes de qualquer vitrine é responsabilidade do dono. Nenhum
+  valor é reproduzido aqui.
+- **Dependências antigas.** As versões pinadas em `requirements.txt` são de
+  2023/24; atualizar e revalidar a suíte é trabalho conhecido, ainda não
+  feito.
+- **Interface mínima de propósito.** Página única sem framework: sem lista
+  de projetos na tela, documento em Markdown cru e sem entrevista guiada.
+  O motor está à frente da casca — as próximas melhorias naturais são essas.
 
-O threshold padrão é **12/18**. Se não atingido, o Orchestrator regenera automaticamente.
+## Autor
 
----
+**Dione Castro Alves** — InNovaIdeia Assessoria em Tecnologia (desde 2009),
+Franca, SP, Brasil.
+GitHub: [@Foxactive1](https://github.com/Foxactive1)
 
-## 🔐 Segurança
+## Licença
 
-- Autenticação de serviço via API Key (`X-Api-Key`), aplicada às rotas de projeto/chat/geração/PDF/analytics quando `X_API_KEY` está definida
-- JWT (`auth.py`) está implementado, mas **ainda não é aplicado a nenhuma rota** — não conte com ele como trava de acesso
-- Rate limiting: 60 req/min por IP (configurável)
-- Headers de segurança: `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, `Permissions-Policy`
-- Secrets via variáveis de ambiente — nunca hardcoded
-
----
-
-## 🗺️ Roadmap
-
-### v4.1 (atual)
-- [x] Orchestrator com até 3 ciclos de refinamento
-- [x] Fallback automático entre 4 modelos Groq
-- [x] Export PDF com WeasyPrint
-- [x] Cache híbrido Redis/memória
-- [x] Persistência Supabase com fallback local
-
-### v4.2 (planejado)
-- [ ] Deploy recomendado migrado para Railway
-- [ ] Rate limit com backend Redis
-- [ ] Upsert atômico no Supabase (evitar perda de histórico)
-- [ ] Integração do `evaluate_with_llm` no ciclo de scoring
-- [ ] Dashboard de projetos com histórico de SDDs
-
----
-
-## 👤 Autor
-
-**Dione Castro Alves** — [InNovaIdeia Assessoria em Tecnologia](https://linkedin.com/in/dione-castro-alves)  
-GitHub: [@Foxactive1](https://github.com/Foxactive1) · Email: innovaideia2023@gmail.com  
-Franca, SP, Brasil — Fundada em 2009
-
----
-
-## 📄 Licença
-
-MIT License — veja [LICENSE](LICENSE) para detalhes.
+MIT — veja [LICENSE](LICENSE).
