@@ -30,6 +30,18 @@ class PromptEngine:
         de gastar regeneração adivinhando o formato cobrado.
         """
         missing = validation.get("missing") or []
+        structural_issues = [
+            issue for issue in (validation.get("issues") or [])
+            if not issue.endswith(": seção ausente")
+        ]
+        if structural_issues:
+            structural_block = (
+                "\nFaltas estruturais por seção (corrija cada uma na seção indicada):\n"
+                + "\n".join(f"  - {issue}" for issue in structural_issues)
+                + "\n"
+            )
+        else:
+            structural_block = ""
         if missing:
             missing_block = (
                 "Headers exatos faltando (copie cada um caractere a caractere, "
@@ -42,7 +54,7 @@ class PromptEngine:
         return (
             f"O SDD gerado não atingiu o padrão mínimo.\n\n"
             f"Score atual: {score}/{max_score}.\n"
-            f"{missing_block}\n\n"
+            f"{missing_block}\n{structural_block}\n"
             "**INSTRUÇÕES CRÍTICAS DE CORREÇÃO:**\n"
             "1. Regenere o documento com EXATAMENTE estes 15 headers, nesta ordem, "
             f"sem renomear, juntar ou criar seções numeradas extras:\n{all_headers}\n"
