@@ -1,0 +1,54 @@
+# Blueprint do Render para TESTE BREVE do FormalizeAI.
+#
+# Contexto: as 750 horas gratuitas mensais do Render são compartilhadas
+# entre todos os serviços free da conta. Em janeiro de 2027 a prioridade
+# acordada é o SyncroWay acordado; este serviço existe só para um teste
+# curto, dorme sozinho após ~15 minutos sem tráfego (sem keep-alive,
+# de propósito) e deve ser SUSPENSO ou APAGADO ao fim do teste para não
+# consumir as horas do SyncroWay. Não é demo permanente.
+#
+# Nenhum valor de segredo neste arquivo: GROQ_API_KEY é preenchida no
+# painel (sync: false) e X_API_KEY é gerada pelo próprio Render
+# (generateValue) — o dono copia o valor da aba Environment do painel
+# para o campo de chave da página, sem colar em chat nem no repositório.
+services:
+  - type: web
+    name: formalizeai-teste
+    runtime: docker
+    plan: free
+    region: virginia
+    branch: main
+    dockerfilePath: ./Dockerfile
+    # Rota real de saúde (blueprint /api em routes.py). Sem GROQ_API_KEY
+    # ela responde 503 de propósito: deploy sem chave não fica "verde".
+    healthCheckPath: /api/health
+    # Sem deploy automático a cada commit: teste breve não precisa
+    # acordar o serviço (e gastar horas) a cada push na main.
+    # Deploy novo é manual, pelo painel (Manual Deploy).
+    autoDeployTrigger: off
+    envVars:
+      # Obrigatória: preenchida no painel na criação do Blueprint.
+      - key: GROQ_API_KEY
+        sync: false
+      # Trava de serviço gerada pelo Render. As rotas protegidas são
+      # fail-closed: sem X_API_KEY definida no servidor, respondem 503
+      # em vez de ficarem abertas; com ela, exigem o header X-Api-Key.
+      - key: X_API_KEY
+        generateValue: true
+      - key: FLASK_ENV
+        value: production
+      - key: DEFAULT_MODEL
+        value: llama-3.3-70b-versatile
+      - key: SDD_REVIEW_ENABLED
+        value: "true"
+      - key: SDD_REVIEW_MODEL
+        value: llama-3.3-70b-versatile
+      - key: MAX_ORCHESTRATION_CYCLES
+        value: "3"
+      - key: SDD_ALLOW_WEAK_FALLBACK
+        value: "false"
+      # Sem SUPABASE_URL/SUPABASE_KEY e sem REDIS_URL de propósito no
+      # teste breve: persistência local efêmera e cache em memória.
+      # Projetos/SDDs locais somem a cada restart/spin-down/redeploy;
+      # baixe o .md/PDF antes de encerrar. Para persistir, adicione as
+      # variáveis do Supabase manualmente no painel (valores só lá).
