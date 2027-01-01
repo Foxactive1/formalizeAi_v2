@@ -17,7 +17,12 @@ log = logging.getLogger("formalizeai")
 
 def create_app():
     app = Flask(__name__)
-    CORS(app)
+    allowed_origins = [
+        origin.strip() for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    if allowed_origins:
+        CORS(app, resources={r"/api/*": {"origins": allowed_origins}})
 
     # Registrar blueprint com prefixo /api
     # ⚠️ USE url_prefix="/api" SOMENTE se as rotas em routes.py
