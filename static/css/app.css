@@ -48,3 +48,11 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .diagram{border:1px solid var(--line);border-radius:8px;padding:10px;margin:12px 0}
 .diagram figcaption{color:var(--mut);font-size:.88rem;margin-bottom:8px}
 @media (max-width:600px){main{padding:10px}section{padding:14px}button{width:100%;margin-right:0}.doc-tools button{width:auto;flex:1}.msg{max-width:100%}#document{padding:14px}}
+.guided{border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0;background:var(--panel)}
+.guided h3{margin:0 0 8px}.guided-summary{margin:6px 0}
+.guided-topics{list-style:none;padding:0;margin:10px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.guided-topic{width:100%;margin:0;text-align:left;background:var(--card);color:var(--fg);border:1px solid var(--line);font-weight:600;display:flex;flex-direction:column;gap:2px;align-items:flex-start}
+.guided-topic[aria-current="true"]{border-color:var(--acc)}
+.guided-topic.answered{border-color:var(--ok)}
+.guided-topic.skipped{border-color:var(--warn)}
+.guided-question{margin-top:10px}.guided-topic-name{font-weight:700;margin:6px 0}.guided-question-text{font-size:1.02rem;margin:6px 0}

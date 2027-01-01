@@ -22,7 +22,12 @@ class PromptEngine:
             "Na tabela de Requisitos Funcionais, cada RF leva a coluna "
             "Origem: citação curta e literal de uma fala do usuário nesta "
             "entrevista, ou *(Sugestão do Arquiteto)* quando o RF for "
-            "proposto por você. Nunca invente uma fala do usuário."
+            "proposto por você. Nunca invente uma fala do usuário. "
+            "Respostas marcadas como [Entrevista guiada · tema] são "
+            "falas do usuário e podem ser citadas na Origem; tema "
+            "declarado como pulado na entrevista guiada não tem fala "
+            "do usuário, então o que vier dele leva "
+            "*(Sugestão do Arquiteto)*."
         )
 
     @staticmethod

@@ -5,6 +5,7 @@ import { Projects } from "./components/projects.js";
 import { StatusBox } from "./components/status.js";
 import { Verdict, generationStatus } from "./components/verdict.js";
 import { SddDocument } from "./components/document.js";
+import { GuidedInterview } from "./components/guided.js";
 
 // Orquestração da página: componentes reutilizáveis montados no index.
 const $ = (id) => document.getElementById(id);
@@ -15,6 +16,11 @@ const sddDocument = new SddDocument($("toc"), $("document"));
 const projectStatus = new StatusBox($("project-status"));
 const chatStatus = new StatusBox($("chat-status"));
 const resultStatus = new StatusBox($("result-status"));
+
+const guided = new GuidedInterview($("guided"), {
+  onAnswer: (topic, answer) => answerGuided({ topic, answer }),
+  onSkip: (topic) => answerGuided({ topic, skipped: true }),
+});
 
 let project = "";
 let busy = false;
@@ -28,6 +34,7 @@ function setBusy(value) {
   ["create", "refresh-projects", "send", "regen", "pdf", "copy-md",
    "download-md"].forEach((id) => { $(id).disabled = value; });
   $("message").disabled = value;
+  guided.setDisabled(value);
 }
 
 async function run(statusBox, stage, fn) {
@@ -75,6 +82,7 @@ function applyProject(data, { existed } = {}) {
   const detail = `Modelo ${data.model || "padrão"} · status ` +
     `${data.status || "em_andamento"}. As ações abaixo valem para este projeto.`;
   projects.setActive(project, detail);
+  guided.render(data.interview || null);
   chat.reset(data.messages || []);
   if (data.sdd_content) showResult(data.sdd_content, null, false);
   else { $("result").hidden = true; verdict.hide(); }
@@ -150,6 +158,7 @@ async function sendMessage() {
       { method: "POST", body: JSON.stringify({ message }) });
     $("message").value = "";
     chat.add("assistant", data.response || "(sem resposta)");
+    if (data.interview) guided.render(data.interview);
     const status = generationStatus(data.orchestrator);
     if (status) chatStatus.info(status);
     else chatStatus.clear();
@@ -172,12 +181,50 @@ $("message").addEventListener("keydown", (event) => {
   }
 });
 
+async function answerGuided(payload) {
+  await run(chatStatus, "Registrando resposta da entrevista guiada...",
+    async () => {
+      if (!project) throw new Error("crie ou abra um projeto primeiro");
+      const data = await api.request(
+        `/api/projects/${encodeURIComponent(project)}/interview/answer`,
+        { method: "POST", body: JSON.stringify(payload) });
+      // A fala registrada entra no histórico visível, marcada com o tema.
+      chat.add("user", data.message);
+      guided.render(data.interview);
+      const progress = data.interview;
+      chatStatus.info(progress.complete
+        ? "Roteiro completo. Já dá para gerar o SDD."
+        : `Registrado. Falta responder: ${progress.missing.join(", ")}.`);
+      const field = document.getElementById("guided-answer");
+      if (field) field.focus();
+    });
+}
+
 $("regen").addEventListener("click", () =>
   run(chatStatus,
     "Gerando SDD: ciclos de correção, validação e revisão crítica...",
     async () => {
       if (!project) throw new Error("crie ou abra um projeto primeiro");
       let confirmSuggestions = false;
+      let confirmIncomplete = false;
+      const missing = guided.missingTitles();
+      if (chat.userMessages > 0 && missing.length) {
+        // Gerar cedo é permitido, com confirmação honesta do que
+        // o roteiro ainda não cobriu.
+        const skipped = guided.skippedTitles();
+        confirmIncomplete = window.confirm(
+          "A entrevista guiada ainda não cobriu: " +
+          missing.join(", ") + ". Gerar agora deixa esses temas " +
+          "como sugestão do arquiteto" +
+          (skipped.length
+            ? ` (já pulados: ${skipped.join(", ")})` : "") +
+          ". Gerar mesmo assim?");
+        if (!confirmIncomplete) {
+          chatStatus.info(
+            "Geração cancelada. Responda os temas que faltam no roteiro.");
+          return;
+        }
+      }
       if (chat.userMessages === 0) {
         confirmSuggestions = window.confirm(
           "Você ainda não respondeu à entrevista. Gerar agora produz um " +
@@ -193,8 +240,12 @@ $("regen").addEventListener("click", () =>
       const data = await api.request(
         `/api/projects/${encodeURIComponent(project)}/regenerate-sdd`,
         { method: "POST",
-          body: JSON.stringify({ confirm_suggestions: confirmSuggestions }) });
+          body: JSON.stringify({
+            confirm_suggestions: confirmSuggestions,
+            confirm_incomplete: confirmIncomplete,
+          }) });
       chatStatus.info(generationStatus(data));
+      if (data.interview) guided.render(data.interview);
       showResult(data.sdd_content, data);
     }));
 
