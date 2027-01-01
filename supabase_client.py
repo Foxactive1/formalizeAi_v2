@@ -159,7 +159,9 @@ def save_project(project_name: str, data: dict) -> None:
         log.error(f"Erro ao salvar local {local}: {e}")
 
 
-def save_sdd(project_name: str, sdd_content: str, data: dict) -> str:
+def save_sdd(project_name: str, sdd_content: str, data: dict,
+             finalize: bool = True) -> str:
+    """Salva o SDD; só marca o projeto finalizado se finalize."""
     sb = get_supabase()
     project_id = data.get("id")
 
@@ -179,7 +181,8 @@ def save_sdd(project_name: str, sdd_content: str, data: dict) -> str:
                 "content": sdd_content,
                 "version": next_version,
             }).execute()
-            sb.table("projects").update({"status": "finalizado"}).eq("id", project_id).execute()
+            if finalize:
+                sb.table("projects").update({"status": "finalizado"}).eq("id", project_id).execute()
         except Exception as e:
             log.warning(f"save_sdd Supabase falhou: {e}")
 
