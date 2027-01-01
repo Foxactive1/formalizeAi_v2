@@ -20,6 +20,13 @@
   .user{align-self:flex-end;background:#0369a1} .assistant{align-self:flex-start;background:#0b1220}
   #status{color:var(--mut);min-height:1.2em;margin-top:8px}
   #score{font-weight:700} .ok{color:var(--ok)} .warn{color:var(--warn)}
+  #verdict{border:1px solid #334155;border-radius:10px;padding:12px;margin:12px 0;background:#0b1220}
+  #verdict h3{margin:14px 0 6px;font-size:1rem} #verdict h3:first-child{margin-top:0}
+  #verdict p{margin:6px 0} #verdict ul{margin:6px 0;padding-left:20px}
+  #verdict li{margin:4px 0;word-break:break-word}
+  .section-score{display:flex;justify-content:space-between;gap:12px}
+  .section-score .pts{font-weight:700;white-space:nowrap}
+  .muted{color:var(--mut)} .next-step{font-weight:600}
   pre#sdd{white-space:pre-wrap;word-break:break-word;background:#0b1220;border-radius:8px;padding:14px;overflow:auto;max-height:600px}
   @media (max-width:600px){button{width:100%;margin-right:0}}
 </style>
@@ -50,6 +57,23 @@
   <section aria-label="Resultado" id="result" hidden>
     <h2>SDD gerado</h2>
     <p id="score"></p>
+    <div id="verdict" aria-label="Veredito de qualidade" hidden>
+      <h3>Veredito</h3>
+      <p id="verdict-status"></p>
+      <p id="verdict-cut" class="muted"></p>
+      <p id="verdict-next" class="next-step"></p>
+      <div id="verdict-warnings"></div>
+      <h3>O que falta</h3>
+      <div id="verdict-issues"></div>
+      <h3>Nota por seção (piores primeiro)</h3>
+      <div id="verdict-sections"></div>
+      <h3>Origem dos requisitos</h3>
+      <p id="verdict-grounding"></p>
+      <h3>Revisão crítica</h3>
+      <div id="verdict-review"></div>
+      <h3>Geração</h3>
+      <p id="verdict-generation"></p>
+    </div>
     <pre id="sdd"></pre>
     <button id="pdf" class="secondary">Baixar PDF</button>
   </section>
@@ -79,17 +103,137 @@ function addMsg(role, text) {
   $("chat").appendChild(div);
   $("chat").scrollTop = $("chat").scrollHeight;
 }
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;              // textContent: sem injeção de HTML
+  return node;
+}
+function listInto(id, items, emptyText) {
+  const box = $(id);
+  box.replaceChildren();
+  if (!items.length) { box.appendChild(el("p", emptyText, "muted")); return; }
+  const ul = document.createElement("ul");
+  items.forEach(item => ul.appendChild(el("li", item)));
+  box.appendChild(ul);
+}
+function showVerdict(orch) {
+  const box = $("verdict");
+  if (!orch) { box.hidden = true; return; }
+  box.hidden = false;
+  const ok = orch.status === "approved";
+  const validation = orch.validation || {};
+  const issues = [...new Set([
+    ...(validation.issues || []),
+    ...(validation.grounding_issues || []),
+  ])];
+  const review = orch.review || {};
+  const reviewIssues = (review.issues || []).map(i =>
+    `${i.section || "geral"} [${i.severity || "sem severidade"}]: ${i.issue || ""}`);
+
+  $("verdict-status").replaceChildren(el("span",
+    ok ? "Aprovado" : "Precisa de revisão", ok ? "ok" : "warn"));
+  const heuristic = orch.heuristic_score ?? orch.score;
+  const heuristicMax = orch.heuristic_max_score ?? 18;
+  let cut = `Corte de aprovação: nota heurística de pelo menos ` +
+    `${orch.threshold ?? 12}/${heuristicMax} (a sua: ${heuristic}/${heuristicMax}) ` +
+    `e validação completa sem faltas.`;
+  if (orch.llm_score != null && orch.max_score > heuristicMax) {
+    cut += ` O total ${orch.score}/${orch.max_score} inclui ` +
+      `+${orch.llm_score} da avaliação por modelo, que não decide a aprovação.`;
+  }
+  $("verdict-cut").textContent = cut;
+  $("verdict-next").textContent = ok
+    ? "Próximo passo: baixar o PDF ou seguir refinando na entrevista."
+    : "Próximo passo: corrija o que falta abaixo — continue a entrevista " +
+      "com essas informações ou gere de novo para rodar os ciclos de correção.";
+
+  const generation = orch.generation || {};
+  const warnings = [];
+  if (orch.warning) warnings.push(orch.warning);
+  if (generation.truncated) warnings.push(
+    "Geração truncada: o documento foi cortado e não foi aceito como completo.");
+  if (generation.fallback_used) warnings.push(
+    `Fallback de modelo: solicitado ${generation.requested_model}, ` +
+    `gerado por ${generation.model_used}.`);
+  if (review.degraded) warnings.push(
+    "Revisão crítica degradada: " + (review.reason || "revisor indisponível") + ".");
+  listInto("verdict-warnings", [...new Set(warnings)], "Sem avisos.");
+
+  // needs_review nunca aparece sem dizer o que falta.
+  const faltas = [...issues, ...reviewIssues];
+  if (!ok && !faltas.length) faltas.push(
+    orch.warning || "A nota ficou abaixo do corte ou a validação reprovou; " +
+    "veja as notas por seção abaixo.");
+  listInto("verdict-issues", faltas,
+    "Nada faltando: estrutura, consistência e origem aprovadas.");
+
+  const sectionsBox = $("verdict-sections");
+  sectionsBox.replaceChildren();
+  const bySection = (orch.breakdown || {}).by_section || {};
+  const entries = Object.entries(bySection)
+    .sort((a, b) => (a[1].score ?? 0) - (b[1].score ?? 0));
+  if (!entries.length) {
+    sectionsBox.appendChild(el("p", "Sem notas por seção nesta resposta.", "muted"));
+  }
+  const ul = document.createElement("ul");
+  entries.forEach(([header, data]) => {
+    const li = document.createElement("li");
+    const row = el("div", "", "section-score");
+    row.appendChild(el("span", header.replace(/^##\s*/, "")));
+    row.appendChild(el("span", `${data.score}/${data.max}`, "pts"));
+    li.appendChild(row);
+    (data.issues || []).forEach(issue =>
+      li.appendChild(el("div", "— " + issue, "muted")));
+    ul.appendChild(li);
+  });
+  sectionsBox.appendChild(ul);
+
+  const grounding = validation.grounding || {};
+  let groundingText = grounding.total
+    ? `${grounding.from_user} de ${grounding.total} requisitos vieram das ` +
+      `suas falas; ${grounding.suggested} são sugestões do arquiteto.`
+    : "Nenhum requisito com origem declarada foi encontrado.";
+  if ((grounding.missing || []).length) {
+    groundingText += ` Sem origem: ${grounding.missing.join(", ")}.`;
+  }
+  $("verdict-grounding").textContent = groundingText;
+
+  const reviewBox = $("verdict-review");
+  reviewBox.replaceChildren();
+  if (review.ran && review.approved) {
+    reviewBox.appendChild(el("p", "Aprovado pela revisão crítica.", "ok"));
+  } else if (review.ran) {
+    reviewBox.appendChild(el("p",
+      `Reprovado pela revisão crítica (${reviewIssues.length} observação(ões)):`, "warn"));
+    const list = document.createElement("ul");
+    reviewIssues.forEach(item => list.appendChild(el("li", item)));
+    reviewBox.appendChild(list);
+  } else {
+    reviewBox.appendChild(el("p",
+      "Não executada" + (review.reason ? ": " + review.reason : "") + ".", "warn"));
+  }
+
+  let generationText = generation.model_used
+    ? `Modelo usado: ${generation.model_used}.`
+    : "Modelo usado não informado.";
+  if (generation.fallback_used) {
+    generationText += ` Solicitado: ${generation.requested_model}.`;
+  }
+  if (generation.truncated) generationText += " Documento truncado.";
+  else if (generation.truncated === false) generationText += " Sem truncamento.";
+  $("verdict-generation").textContent = generationText;
+}
 function showSdd(sdd, orch) {
   if (!sdd) return;
   $("result").hidden = false;
   $("sdd").textContent = sdd;
   if (orch) {
     const ok = orch.status === "approved";
-    $("score").innerHTML = "";
-    const span = document.createElement("span");
-    span.className = ok ? "ok" : "warn";
-    span.textContent = `Score ${orch.score}/${orch.max_score} · ${ok ? "aprovado" : "precisa de revisão"} · ciclos: ${orch.cycles ?? 1}`;
-    $("score").appendChild(span);
+    $("score").replaceChildren(el("span",
+      `Score ${orch.score}/${orch.max_score} · ${ok ? "aprovado" : "precisa de revisão"} · ciclos: ${orch.cycles ?? 1}`,
+      ok ? "ok" : "warn"));
+    showVerdict(orch);
   }
 }
 async function busy(btn, fn) {
