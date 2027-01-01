@@ -323,9 +323,10 @@ def test_extract_sdd_tag():
     assert "[FINALIZANDO SDD]" not in clean
 
 
+@patch("orchestrator.CriticalReviewer.review")
 @patch("orchestrator.Scorer.score_sections_with_llm")
 @patch("orchestrator.generate_with_fallback")
-def test_orchestrator_run_success(mock_generate, mock_llm_scoring):
+def test_orchestrator_run_success(mock_generate, mock_llm_scoring, mock_review):
     """
     Ciclo 1 falha (score baixo), ciclo 2 aprova e dispara LLM scoring final.
     """
@@ -335,10 +336,11 @@ def test_orchestrator_run_success(mock_generate, mock_llm_scoring):
         sdd_aprovado,                 # Ciclo 2
     ]
     mock_llm_scoring.return_value = {
-        "by_section": {s: {"score": 2} for s in Scorer._LLM_SECTIONS},
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
         "llm_total": 10,
         "llm_max": 10,
     }
+    mock_review.return_value = _review_result(approved=True)
 
     orch = Orchestrator(model="test-model")
     result = orch.run([{"role": "user", "content": "Crie um SDD"}])
@@ -349,6 +351,8 @@ def test_orchestrator_run_success(mock_generate, mock_llm_scoring):
     assert result["llm_score"] == 10
     assert mock_generate.call_count == 2
     mock_llm_scoring.assert_called_once()  # LLM scoring só roda ao final
+    mock_review.assert_called_once()  # gate de revisão antes da aprovação
+    assert result["review"]["approved"] is True
 
 
 @patch("orchestrator.generate_with_fallback")
@@ -603,3 +607,166 @@ def test_fix_prompt_prioriza_piores_secoes_e_divergencias():
     # Priorização: piores seções vêm antes das faltas estruturais genéricas.
     assert prompt.index("Seções mais fracas") < prompt.index("INSTRUÇÕES CRÍTICAS")
     assert "## 13. Testes" in prompt.split("Divergências")[0]
+
+
+# -----------------------------------------------------------------------
+# Revisão crítica LLM como gate (reviewer.py + orchestrator)
+# -----------------------------------------------------------------------
+
+def _review_result(approved=True, issues=None, degraded=False, ran=True,
+                   enabled=True):
+    issues = issues or []
+    return {
+        "enabled": enabled,
+        "ran": ran,
+        "approved": approved if ran else None,
+        "verdict": ("approved" if approved else "rejected") if ran else None,
+        "issues": issues,
+        "issues_by_section": {
+            item["section"]: [item["issue"]] for item in issues},
+        "model": "test-review-model",
+        "degraded": degraded,
+        "reason": "revisão crítica não rodou: falha simulada" if degraded else None,
+        "char_limit": 48000,
+        "truncated_sections": [],
+    }
+
+
+_ISSUE_REVISAO = {
+    "section": "## 8. APIs",
+    "issue": "Endpoint de lembrete citado sem contrato de erro",
+    "severity": "alta",
+}
+
+
+@patch("orchestrator.CriticalReviewer.review")
+@patch("orchestrator.Scorer.score_sections_with_llm")
+@patch("orchestrator.generate_with_fallback")
+def test_revisor_reprova_correcao_recebe_issues(mock_generate, mock_llm,
+                                               mock_review):
+    """Gate reprova no ciclo 1; o fix_prompt do ciclo 2 carrega as issues."""
+    sdd = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_generate.return_value = sdd
+    mock_review.side_effect = [
+        _review_result(approved=False, issues=[_ISSUE_REVISAO]),
+        _review_result(approved=True),
+    ]
+    mock_llm.return_value = {
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
+        "llm_total": 10, "llm_max": 10,
+    }
+    orch = Orchestrator(model="test-model")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "approved"
+    assert result["cycles"] == 2
+    assert result["review"]["approved"] is True
+    # A segunda geração recebeu o prompt de correção com a issue do revisor.
+    second_messages = mock_generate.call_args_list[1][0][0]
+    fix_text = second_messages[-1]["content"]
+    assert "Revisão crítica reprovou" in fix_text
+    assert _ISSUE_REVISAO["issue"] in fix_text
+    assert "## 8. APIs" in fix_text
+
+
+@patch("orchestrator.CriticalReviewer.review")
+@patch("orchestrator.generate_with_fallback")
+def test_revisor_reprova_sempre_needs_review_expoe_issues(mock_generate,
+                                                         mock_review):
+    """Reprovação em todos os ciclos: needs_review com issues expostas."""
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_review.return_value = _review_result(
+        approved=False, issues=[_ISSUE_REVISAO])
+    orch = Orchestrator(model="test-model")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "needs_review"
+    assert result["cycles"] == orch.MAX_CYCLES
+    assert mock_generate.call_count == orch.MAX_CYCLES
+    assert result["review"]["verdict"] == "rejected"
+    assert result["review"]["issues"] == [_ISSUE_REVISAO]
+    assert "Revisão crítica reprovou" in result["warning"]
+
+
+@patch("orchestrator.CriticalReviewer.review")
+@patch("orchestrator.Scorer.score_sections_with_llm")
+@patch("orchestrator.generate_with_fallback")
+def test_revisor_falha_degradacao_declarada(mock_generate, mock_llm,
+                                            mock_review):
+    """Falha do revisor não aprova em silêncio: warning + degraded."""
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_review.return_value = _review_result(
+        approved=False, degraded=True, ran=False)
+    mock_llm.return_value = {
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
+        "llm_total": 10, "llm_max": 10,
+    }
+    orch = Orchestrator(model="test-model")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "approved"
+    assert result["review"]["degraded"] is True
+    assert result["review"]["ran"] is False
+    assert "sem revisão crítica" in result["warning"]
+
+
+@patch("reviewer.REVIEW_ENABLED", False)
+@patch("orchestrator.Scorer.score_sections_with_llm")
+@patch("orchestrator.generate_with_fallback")
+def test_flag_desligada_mantem_comportamento_anterior(mock_generate, mock_llm):
+    """SDD_REVIEW_ENABLED=false: aprova como antes, sem chamar o modelo."""
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_llm.return_value = {
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
+        "llm_total": 10, "llm_max": 10,
+    }
+    orch = Orchestrator(model="test-model")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "approved"
+    assert result["cycles"] == 1
+    assert result["review"]["enabled"] is False
+    assert result["review"]["ran"] is False
+    assert result["review"]["degraded"] is False
+    assert "warning" not in result
+
+
+@patch("reviewer.GROQ_API_KEY", "chave-de-teste")
+@patch("groq_client.generate_response")
+def test_reviewer_veredito_estruturado(mock_generate):
+    """Unidade: JSON do modelo vira veredito com issues por seção."""
+    from reviewer import CriticalReviewer
+    mock_generate.return_value = (
+        '{"verdict": "rejected", "issues": [{"section": "## 8. APIs", '
+        '"issue": "Sem response de erro no POST", "severity": "alta"}]}')
+    result = CriticalReviewer.review(
+        SDD_COMPLETO, [{"role": "user", "content": "Agenda para clínicas"}])
+
+    assert result["ran"] is True
+    assert result["approved"] is False
+    assert result["issues_by_section"]["## 8. APIs"] == [
+        "Sem response de erro no POST"]
+    # Documento inteiro dentro do limite: sem truncamento cego de seção.
+    prompt = mock_generate.call_args[0][0][0]["content"]
+    assert "## 15. Roadmap" in prompt
+    assert "Agenda para clínicas" in prompt
+    assert result["truncated_sections"] == []
+
+
+@patch("reviewer.GROQ_API_KEY", "chave-de-teste")
+@patch("groq_client.generate_response", side_effect=RuntimeError("timeout"))
+def test_reviewer_erro_degrada_declarando(mock_generate):
+    from reviewer import CriticalReviewer
+    result = CriticalReviewer.review(SDD_COMPLETO, [])
+    assert result["ran"] is False
+    assert result["degraded"] is True
+    assert "timeout" in result["reason"]
+
+
+@patch("reviewer.GROQ_API_KEY", "")
+def test_reviewer_sem_chave_degrada_declarando():
+    from reviewer import CriticalReviewer
+    result = CriticalReviewer.review(SDD_COMPLETO, [])
+    assert result["ran"] is False
+    assert result["degraded"] is True
+    assert "GROQ_API_KEY" in result["reason"]
