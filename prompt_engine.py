@@ -28,7 +28,8 @@ class PromptEngine:
     @staticmethod
     def fix_prompt(validation: dict, score: int, max_score: int,
                    section_scores: dict = None,
-                   review_issues: list = None) -> str:
+                   review_issues: list = None,
+                   truncated: bool = False) -> str:
         """Prompt de correção para o ciclo de orquestração.
 
         Lista os headers exatos faltantes, as faltas estruturais, as
@@ -134,11 +135,23 @@ class PromptEngine:
             )
         else:
             review_block = ""
+        if truncated:
+            truncation_block = (
+                "\nA geração anterior foi TRUNCADA (limite de tokens ou "
+                "última seção ausente/incompleta): documento cortado não "
+                "é aceito como completo. Regenere o SDD inteiro, mais "
+                "conciso nas seções iniciais se preciso, garantindo "
+                "Testes, Riscos e Roadmap completos até o fim da "
+                "seção 15.\n"
+            )
+        else:
+            truncation_block = ""
         all_headers = "\n".join(f"  - `{header}`" for header in REQUIRED_SECTIONS)
         return (
             f"O SDD gerado não atingiu o padrão mínimo.\n\n"
             f"Score atual: {score}/{max_score}.\n"
-            f"{missing_block}\n{piores_block}{grounding_block}{review_block}"
+            f"{missing_block}\n{truncation_block}{piores_block}"
+            f"{grounding_block}{review_block}"
             f"{consistency_block}{structural_block}\n"
             "**INSTRUÇÕES CRÍTICAS DE CORREÇÃO:**\n"
             "1. Regenere o documento com EXATAMENTE estes 15 headers, nesta ordem, "

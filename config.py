@@ -61,6 +61,19 @@ REVIEW_MAX_CHARS = int(os.environ.get("SDD_REVIEW_MAX_CHARS", 48000))
 REVIEW_INTERVIEW_MAX_CHARS = int(
     os.environ.get("SDD_REVIEW_INTERVIEW_MAX_CHARS", 12000))
 
+# Fôlego de geração do SDD: um documento de 15 seções com 4 diagramas e
+# tabelas não cabe em 4.096 tokens sem truncar Testes/Riscos/Roadmap.
+# Padrão 8.192 (o llama-3.3-70b-versatile aceita até 32.768 tokens de
+# saída na Groq; o cliente ainda aplica o teto de cada modelo) e
+# temperatura baixa para a geração estruturada seguir o contrato.
+GENERATION_TEMPERATURE = min(2.0, max(0.0, float(
+    os.environ.get("SDD_GENERATION_TEMPERATURE", 0.3))))
+GENERATION_MAX_TOKENS = max(1024, int(
+    os.environ.get("SDD_GENERATION_MAX_TOKENS", 8192)))
+# Fallback para modelo fraco (8b/9b) só se explicitamente permitido:
+# sem isso, preferimos erro declarado a SDD ruim aprovado em silêncio.
+ALLOW_WEAK_FALLBACK = _env_bool("SDD_ALLOW_WEAK_FALLBACK", False)
+
 # Diretório de projetos (fallback local)
 def resolve_projects_dir() -> Path:
     env_dir = os.environ.get("PROJECTS_DIR")

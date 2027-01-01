@@ -879,3 +879,202 @@ def test_revisor_nao_pune_sugestao_marcada(mock_generate):
         SDD_COMPLETO, [{"role": "user", "content": "Agenda para clínicas"}])
     assert result["approved"] is True
     assert result["issues"] == []
+
+
+# -----------------------------------------------------------------------
+# Fôlego de geração: limites configuráveis, truncamento, fallback declarado
+# -----------------------------------------------------------------------
+
+def _completion(content, finish_reason="stop"):
+    completion = MagicMock()
+    completion.choices[0].message.content = content
+    completion.choices[0].finish_reason = finish_reason
+    return completion
+
+
+def _generation(content, **overrides):
+    generation = {
+        "content": content,
+        "requested_model": "llama-3.3-70b-versatile",
+        "model_used": "llama-3.3-70b-versatile",
+        "fallback_used": False,
+        "attempted_models": ["llama-3.3-70b-versatile"],
+        "finish_reason": "stop",
+        "truncated": False,
+    }
+    generation.update(overrides)
+    return generation
+
+
+def test_geracao_padroes_de_configuracao():
+    """Padrões: temperatura baixa e fôlego para as 15 seções."""
+    from config import (
+        GENERATION_TEMPERATURE, GENERATION_MAX_TOKENS, ALLOW_WEAK_FALLBACK)
+    assert GENERATION_TEMPERATURE <= 0.3
+    assert GENERATION_MAX_TOKENS >= 8192
+    assert isinstance(ALLOW_WEAK_FALLBACK, bool)
+
+
+@patch("groq_client.set_cache")
+@patch("groq_client.get_cache", return_value=None)
+@patch("groq_client._get_client")
+def test_geracao_usa_limites_configurados_e_teto_do_modelo(
+        mock_client, mock_get, mock_set):
+    """create recebe temperatura/max_tokens da config, com teto por modelo."""
+    from config import GENERATION_TEMPERATURE, GENERATION_MAX_TOKENS
+    from groq_client import generate_response_detailed
+    mock_client.return_value.chat.completions.create.return_value = \
+        _completion("ok")
+
+    result = generate_response_detailed(
+        [{"role": "user", "content": "gere"}], model="gemma2-9b-it")
+
+    kwargs = mock_client.return_value.chat.completions.create.call_args[1]
+    assert kwargs["temperature"] == GENERATION_TEMPERATURE
+    # gemma2-9b-it: contexto total de 8192 — teto conservador de saída.
+    assert kwargs["max_tokens"] == min(GENERATION_MAX_TOKENS, 4096)
+    assert result["content"] == "ok"
+    assert result["truncated"] is False
+    assert result["finish_reason"] == "stop"
+
+
+@patch("groq_client.set_cache")
+@patch("groq_client.get_cache", return_value=None)
+@patch("groq_client._get_client")
+def test_geracao_detecta_truncamento_finish_length(
+        mock_client, mock_get, mock_set):
+    """finish_reason=length marca truncado e não entra no cache."""
+    from groq_client import generate_response_detailed
+    mock_client.return_value.chat.completions.create.return_value = \
+        _completion("## 1. Visão Geral\ncortado no meio", "length")
+
+    result = generate_response_detailed(
+        [{"role": "user", "content": "gere"}],
+        model="llama-3.3-70b-versatile")
+
+    assert result["truncated"] is True
+    assert result["finish_reason"] == "length"
+    mock_set.assert_not_called()
+
+
+@patch("groq_client.generate_response_detailed")
+def test_fallback_declarado_no_resultado(mock_detailed):
+    """Modelo preferido falha, fallback gera — e o resultado declara."""
+    from groq_client import generate_with_fallback
+    mock_detailed.side_effect = [
+        RuntimeError("70b fora"),
+        {"content": "sdd", "model": "mixtral-8x7b-32768",
+         "finish_reason": "stop", "truncated": False},
+    ]
+    result = generate_with_fallback(
+        [{"role": "user", "content": "gere"}],
+        preferred_model="llama-3.3-70b-versatile")
+
+    assert result["content"] == "sdd"
+    assert result["requested_model"] == "llama-3.3-70b-versatile"
+    assert result["model_used"] == "mixtral-8x7b-32768"
+    assert result["fallback_used"] is True
+    assert result["attempted_models"] == [
+        "llama-3.3-70b-versatile", "mixtral-8x7b-32768"]
+
+
+@patch("groq_client.ALLOW_WEAK_FALLBACK", False)
+@patch("groq_client.generate_response_detailed",
+       side_effect=RuntimeError("fora do ar"))
+def test_fallback_fraco_nao_tentado_erro_declarado(mock_detailed):
+    """Sem permissão, 8b/9b nem são tentados: erro declarado."""
+    from groq_client import generate_with_fallback
+    with pytest.raises(RuntimeError) as excinfo:
+        generate_with_fallback(
+            [{"role": "user", "content": "gere"}],
+            preferred_model="llama-3.3-70b-versatile")
+
+    tentados = [c[0][1] for c in mock_detailed.call_args_list]
+    assert tentados == ["llama-3.3-70b-versatile", "mixtral-8x7b-32768"]
+    assert "SDD_ALLOW_WEAK_FALLBACK" in str(excinfo.value)
+
+
+@patch("groq_client.ALLOW_WEAK_FALLBACK", True)
+@patch("groq_client.generate_response_detailed")
+def test_fallback_fraco_permitido_e_declarado(mock_detailed):
+    """Com permissão explícita, o fraco gera — declarado no resultado."""
+    from groq_client import generate_with_fallback
+    mock_detailed.side_effect = [
+        RuntimeError("70b fora"),
+        RuntimeError("mixtral fora"),
+        {"content": "sdd fraco", "model": "llama-3.1-8b-instant",
+         "finish_reason": "stop", "truncated": False},
+    ]
+    result = generate_with_fallback(
+        [{"role": "user", "content": "gere"}],
+        preferred_model="llama-3.3-70b-versatile")
+
+    assert result["model_used"] == "llama-3.1-8b-instant"
+    assert result["fallback_used"] is True
+
+
+@patch("orchestrator.CriticalReviewer.review")
+@patch("orchestrator.Scorer.score_sections_with_llm")
+@patch("orchestrator.generate_with_fallback")
+def test_orchestrator_truncado_corrige_e_aprova(
+        mock_generate, mock_llm, mock_review):
+    """SDD válido mas truncado não aprova: corrige e aprova no ciclo 2."""
+    sdd = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_generate.side_effect = [
+        _generation(sdd, finish_reason="length", truncated=True),
+        _generation(sdd),
+    ]
+    mock_review.return_value = _review_result(approved=True)
+    mock_llm.return_value = {
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
+        "llm_total": 10, "llm_max": 10,
+    }
+    orch = Orchestrator(model="llama-3.3-70b-versatile")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "approved"
+    assert result["cycles"] == 2
+    assert result["generation"]["truncated"] is False
+    fix_text = mock_generate.call_args_list[1][0][0][-1]["content"]
+    assert "TRUNCADA" in fix_text
+    assert "Roadmap" in fix_text
+
+
+@patch("orchestrator.generate_with_fallback")
+def test_orchestrator_truncado_esgota_ciclos_needs_review(mock_generate):
+    """Truncado em todos os ciclos: needs_review declarando o corte."""
+    sdd = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_generate.return_value = _generation(
+        sdd, finish_reason="length", truncated=True)
+    orch = Orchestrator(model="llama-3.3-70b-versatile")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "needs_review"
+    assert result["cycles"] == orch.MAX_CYCLES
+    assert result["generation"]["truncated"] is True
+    assert "Geração truncada" in result["warning"]
+
+
+@patch("orchestrator.CriticalReviewer.review")
+@patch("orchestrator.Scorer.score_sections_with_llm")
+@patch("orchestrator.generate_with_fallback")
+def test_orchestrator_fallback_declarado_no_aprovado(
+        mock_generate, mock_llm, mock_review):
+    """Aprovado via fallback carrega modelo usado e warning declarado."""
+    sdd = "[FINALIZANDO SDD]\n" + SDD_COMPLETO
+    mock_generate.return_value = _generation(
+        sdd, model_used="mixtral-8x7b-32768", fallback_used=True,
+        attempted_models=["llama-3.3-70b-versatile", "mixtral-8x7b-32768"])
+    mock_review.return_value = _review_result(approved=True)
+    mock_llm.return_value = {
+        "by_section": {s: {"score": 2, "max": 2} for s in Scorer._LLM_SECTIONS},
+        "llm_total": 10, "llm_max": 10,
+    }
+    orch = Orchestrator(model="llama-3.3-70b-versatile")
+    result = orch.run([{"role": "user", "content": "Crie um SDD de agenda"}])
+
+    assert result["status"] == "approved"
+    assert result["generation"]["fallback_used"] is True
+    assert result["generation"]["model_used"] == "mixtral-8x7b-32768"
+    assert "Fallback de modelo declarado" in result["warning"]
+    assert "mixtral-8x7b-32768" in result["warning"]
