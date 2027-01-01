@@ -121,10 +121,15 @@ SECTION_REQUIREMENTS = {
     ),
     "## 4. Requisitos Funcionais": (
         "- Formato: tabela com colunas ID, Nome, Descrição, Prioridade "
-        "(Alta/Média/Baixa) e Critério de Aceitação.\n"
+        "(Alta/Média/Baixa), Critério de Aceitação e Origem.\n"
+        "- Coluna Origem (rastreabilidade): citação curta e literal de uma fala "
+        "do usuário na entrevista que justifica o RF (entre aspas), ou o "
+        "marcador *(Sugestão do Arquiteto)* quando o RF foi proposto por você. "
+        "Nunca invente uma fala do usuário: sem citação real, use o marcador.\n"
         "- Liste pelo menos 5 RFs. Se o usuário não forneceu detalhes, proponha "
         "fluxos complementares lógicos (ex: RF01 - Login/Registro, "
-        "RF02 - Recuperação de Senha, RF03 - CRUD Principal)."
+        "RF02 - Recuperação de Senha, RF03 - CRUD Principal), sempre com "
+        "*(Sugestão do Arquiteto)* na Origem."
     ),
     "## 5. Requisitos Não Funcionais": (
         "- Formato: tabela com colunas Categoria, Descrição e Métrica Alvo.\n"

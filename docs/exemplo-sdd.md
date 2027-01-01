@@ -7,6 +7,9 @@
 > atinge **18/18**. Nenhum dado real de cliente ou projeto foi usado.
 
 Projeto fictício: **AgendaFácil** — agendamento online para clínicas pequenas.
+Na tabela de RFs, a coluna **Origem** mostra a rastreabilidade: citação (fictícia,
+neste exemplo) da fala do usuário ou o marcador *(Sugestão do Arquiteto)* — aqui,
+4 RFs vieram do usuário e 1 é sugestão declarada.
 
 ## 1. Visão Geral
 AgendaFácil permite que clínicas com 1–10 profissionais publiquem horários, recebam
@@ -27,10 +30,13 @@ para a recepção. Versão inicial v1.0, monolito modular em Python/Flask.
 | Equipe de desenvolvimento | escopo pequeno e operável |
 
 ## 4. Requisitos Funcionais
-- RF01: clínica cadastra profissionais, serviços e janelas de horário.
-- RF02: paciente consulta horários livres e agenda sem criar conta (confirmação por código).
-- RF03: lembrete automático 24h e 2h antes, com link para remarcar/cancelar.
-- RF04: recepção visualiza, remarca e cancela agendamentos.
+| ID | Nome | Descrição | Prioridade | Critério de Aceitação | Origem |
+|---|---|---|---|---|---|
+| RF01 | Cadastro da clínica | Clínica cadastra profissionais, serviços e janelas de horário | Alta | Horários publicados aparecem para o paciente | "preciso cadastrar meus profissionais e os horários de cada um" |
+| RF02 | Agendamento público | Paciente consulta horários livres e agenda sem criar conta, com confirmação por código | Alta | Agendamento confirmado em menos de 2 minutos | "o paciente não quer criar conta para agendar" |
+| RF03 | Lembretes | Lembrete automático 24h e 2h antes, com link para remarcar/cancelar | Alta | Lembrete enviado nos dois prazos | "muita gente falta porque esquece do horário" |
+| RF04 | Gestão pela recepção | Recepção visualiza, remarca e cancela agendamentos | Alta | Agenda do dia visível em uma tela | "a recepção precisa ver e mexer na agenda" |
+| RF05 | Lista de espera | Paciente entra em lista de espera de horário lotado | Média | Aviso quando abrir vaga | *(Sugestão do Arquiteto)* |
 
 ## 5. Requisitos Não Funcionais
 - Disponibilidade alvo de 99,5% em horário comercial.

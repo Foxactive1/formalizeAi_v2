@@ -18,7 +18,11 @@ class PromptEngine:
             "Responda exatamente com [FINALIZANDO SDD] seguido do documento inteiro em Markdown.\n\n"
             "Use EXATAMENTE estes 15 headers de seção, nesta ordem, copiados "
             "caractere a caractere (sem renomear, juntar ou criar seções "
-            f"numeradas extras):\n{headers}"
+            f"numeradas extras):\n{headers}\n\n"
+            "Na tabela de Requisitos Funcionais, cada RF leva a coluna "
+            "Origem: citação curta e literal de uma fala do usuário nesta "
+            "entrevista, ou *(Sugestão do Arquiteto)* quando o RF for "
+            "proposto por você. Nunca invente uma fala do usuário."
         )
 
     @staticmethod
@@ -47,6 +51,14 @@ class PromptEngine:
                 if not issue.endswith(": seção ausente")
             ]
         consistency_issues = validation.get("consistency_issues") or []
+        grounding_missing = (validation.get("grounding") or {}).get("missing") or []
+        if grounding_missing:
+            # O bloco dedicado abaixo nomeia os RFs; não duplicar nas faltas.
+            structural_issues = [
+                issue for issue in structural_issues
+                if "sem origem declarada" not in issue
+                and "coluna Origem" not in issue
+            ]
 
         if section_scores is None:
             consistency = validation.get("consistency") or {}
@@ -98,6 +110,18 @@ class PromptEngine:
             )
         else:
             missing_block = "Nenhum header faltando; o problema é profundidade do conteúdo."
+        if grounding_missing:
+            grounding_block = (
+                "\nRFs sem origem declarada (rastreabilidade): "
+                + ", ".join(grounding_missing)
+                + ". Para cada um, preencha a coluna Origem com uma citação "
+                "curta e literal de uma fala do usuário na entrevista ou "
+                "marque *(Sugestão do Arquiteto)*. NUNCA invente uma fala "
+                "do usuário: sem citação real nesta conversa, use o "
+                "marcador.\n"
+            )
+        else:
+            grounding_block = ""
         if review_issues:
             review_block = (
                 "\nRevisão crítica reprovou o documento (corrija cada issue "
@@ -114,14 +138,16 @@ class PromptEngine:
         return (
             f"O SDD gerado não atingiu o padrão mínimo.\n\n"
             f"Score atual: {score}/{max_score}.\n"
-            f"{missing_block}\n{piores_block}{review_block}"
+            f"{missing_block}\n{piores_block}{grounding_block}{review_block}"
             f"{consistency_block}{structural_block}\n"
             "**INSTRUÇÕES CRÍTICAS DE CORREÇÃO:**\n"
             "1. Regenere o documento com EXATAMENTE estes 15 headers, nesta ordem, "
             f"sem renomear, juntar ou criar seções numeradas extras:\n{all_headers}\n"
             "2. Preencha TODAS as seções obrigatórias com o conteúdo mínimo de cada uma.\n"
             "3. Cite cada RF pelo ID em Testes e no Roadmap, cada entidade do "
-            "Modelo de Dados nas APIs e cada endpoint em Testes.\n"
+            "Modelo de Dados nas APIs e cada endpoint em Testes. Cada RF "
+            "declara a Origem: citação literal da entrevista ou "
+            "*(Sugestão do Arquiteto)*, sem inventar fala do usuário.\n"
             "4. **SUBSTITUA QUALQUER DESCRIÇÃO DE ARQUITETURA POR CÓDIGO MERMAID VÁLIDO.**\n"
             "5. Inclua exemplos de código de API (JSON) reais.\n\n"
             "Regenere o SDD completo agora."
