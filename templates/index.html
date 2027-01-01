@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FormalizeAI — entrevista e SDD</title>
+<style>
+  :root{color-scheme:light dark;--bg:#0f172a;--card:#1e293b;--fg:#e2e8f0;--mut:#94a3b8;--acc:#38bdf8;--ok:#4ade80;--warn:#fbbf24}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+  main{max-width:900px;margin:0 auto;padding:16px}
+  h1{font-size:1.4rem;margin:8px 0 4px} p.sub{color:var(--mut);margin:0 0 16px}
+  section{background:var(--card);border-radius:12px;padding:16px;margin-bottom:16px}
+  label{display:block;font-size:.85rem;color:var(--mut);margin:10px 0 4px}
+  input,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:var(--fg);font:inherit}
+  textarea{min-height:90px;resize:vertical}
+  button{background:var(--acc);color:#082f49;border:0;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer;margin:10px 8px 0 0}
+  button.secondary{background:#334155;color:var(--fg)} button:disabled{opacity:.5;cursor:wait}
+  #chat{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto;margin-top:12px}
+  .msg{padding:10px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
+  .user{align-self:flex-end;background:#0369a1} .assistant{align-self:flex-start;background:#0b1220}
+  #status{color:var(--mut);min-height:1.2em;margin-top:8px}
+  #score{font-weight:700} .ok{color:var(--ok)} .warn{color:var(--warn)}
+  pre#sdd{white-space:pre-wrap;word-break:break-word;background:#0b1220;border-radius:8px;padding:14px;overflow:auto;max-height:600px}
+  @media (max-width:600px){button{width:100%;margin-right:0}}
+</style>
+</head>
+<body>
+<main>
+  <h1>FormalizeAI</h1>
+  <p class="sub">Entrevista de arquitetura que gera um Software Design Document (SDD) validado, com score de qualidade.</p>
+
+  <section aria-label="Projeto">
+    <label for="project">Nome do projeto</label>
+    <input id="project" placeholder="ex.: meu-projeto" autocomplete="off">
+    <label for="apikey">X-Api-Key (só se o servidor exigir; fica apenas nesta sessão do navegador)</label>
+    <input id="apikey" type="password" autocomplete="off" placeholder="opcional">
+    <button id="create">Criar / abrir projeto</button>
+    <div id="status" role="status"></div>
+  </section>
+
+  <section aria-label="Entrevista">
+    <h2>Entrevista</h2>
+    <div id="chat"></div>
+    <label for="message">Sua resposta</label>
+    <textarea id="message" placeholder="Descreva o produto, usuários, requisitos... Peça para gerar o SDD quando tiver informações suficientes."></textarea>
+    <button id="send">Enviar</button>
+    <button id="regen" class="secondary">Gerar SDD agora</button>
+  </section>
+
+  <section aria-label="Resultado" id="result" hidden>
+    <h2>SDD gerado</h2>
+    <p id="score"></p>
+    <pre id="sdd"></pre>
+    <button id="pdf" class="secondary">Baixar PDF</button>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const status = t => { $("status").textContent = t; };
+let project = "";
+
+function headers() {
+  const h = {"Content-Type": "application/json"};
+  const key = $("apikey").value.trim();
+  if (key) h["X-Api-Key"] = key;
+  return h;
+}
+async function api(path, options = {}) {
+  const r = await fetch(path, {...options, headers: {...headers(), ...(options.headers || {})}});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+function addMsg(role, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;              // textContent: sem injeção de HTML
+  $("chat").appendChild(div);
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+function showSdd(sdd, orch) {
+  if (!sdd) return;
+  $("result").hidden = false;
+  $("sdd").textContent = sdd;
+  if (orch) {
+    const ok = orch.status === "approved";
+    $("score").innerHTML = "";
+    const span = document.createElement("span");
+    span.className = ok ? "ok" : "warn";
+    span.textContent = `Score ${orch.score}/${orch.max_score} · ${ok ? "aprovado" : "precisa de revisão"} · ciclos: ${orch.cycles ?? 1}`;
+    $("score").appendChild(span);
+  }
+}
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { status("Erro: " + e.message); }
+  finally { btn.disabled = false; }
+}
+$("create").onclick = () => busy($("create"), async () => {
+  const name = $("project").value.trim();
+  const data = await api("/api/projects", {method: "POST", body: JSON.stringify(name ? {name} : {})});
+  project = data.project;
+  $("project").value = project;
+  status(`Projeto "${project}" pronto (modelo ${data.model}). Conte sobre o produto na entrevista abaixo.`);
+});
+$("send").onclick = () => busy($("send"), async () => {
+  if (!project) throw new Error("crie ou abra um projeto primeiro");
+  const message = $("message").value.trim();
+  if (!message) return;
+  addMsg("user", message);
+  $("message").value = "";
+  status("Pensando...");
+  const data = await api(`/api/projects/${encodeURIComponent(project)}/chat`,
+    {method: "POST", body: JSON.stringify({message})});
+  addMsg("assistant", data.response || "(sem resposta)");
+  status(data.is_final ? "SDD finalizado." : "");
+  showSdd(data.sdd_content, data.orchestrator);
+});
+$("regen").onclick = () => busy($("regen"), async () => {
+  if (!project) throw new Error("crie ou abra um projeto primeiro");
+  status("Gerando SDD (pode levar alguns ciclos)...");
+  const data = await api(`/api/projects/${encodeURIComponent(project)}/regenerate-sdd`, {method: "POST", body: "{}"});
+  status("SDD gerado.");
+  showSdd(data.sdd_content, data);
+});
+$("pdf").onclick = () => busy($("pdf"), async () => {
+  const r = await fetch(`/api/projects/${encodeURIComponent(project)}/sdd/pdf`, {headers: headers()});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = project + "_SDD.pdf"; a.click();
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
