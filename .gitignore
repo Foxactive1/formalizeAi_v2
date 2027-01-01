@@ -1,0 +1,26 @@
+# Segredos e ambiente
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Ambientes virtuais
+venv/
+.venv/
+env/
+
+# Projetos e documentos gerados localmente
+formalizeai_projects/*.json
+formalizeai_projects/*_SDD.md
+
+# Sistema e editores
+.DS_Store
+.vscode/
+.idea/

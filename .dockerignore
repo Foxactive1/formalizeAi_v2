@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache/
+formalizeai_projects/*.json
+formalizeai_projects/*_SDD.md
