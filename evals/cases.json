@@ -1,0 +1,472 @@
+{
+  "cases": [
+    {
+      "id": "varejo-loja-online",
+      "domain": "varejo",
+      "title": "Loja online de bairro",
+      "interview": [
+        {
+          "role": "assistant",
+          "content": "O que você quer construir?"
+        },
+        {
+          "role": "user",
+          "content": "quero vender pelo site sem depender só do balcão"
+        },
+        {
+          "role": "user",
+          "content": "o cliente precisa ver o catálogo com preço atualizado"
+        },
+        {
+          "role": "user",
+          "content": "não posso vender produto sem estoque"
+        },
+        {
+          "role": "user",
+          "content": "preciso acompanhar cada pedido até a entrega"
+        }
+      ],
+      "example_sdd": "examples/varejo-loja-online.sdd.md",
+      "expected": {
+        "functional_requirements": [
+          {
+            "id": "RF01",
+            "keywords": [
+              "catalogo",
+              "preco"
+            ],
+            "origin": "o cliente precisa ver o catálogo com preço atualizado"
+          },
+          {
+            "id": "RF02",
+            "keywords": [
+              "estoque"
+            ],
+            "origin": "não posso vender produto sem estoque"
+          },
+          {
+            "id": "RF03",
+            "keywords": [
+              "pedido"
+            ],
+            "origin": "quero vender pelo site sem depender só do balcão"
+          },
+          {
+            "id": "RF04",
+            "keywords": [
+              "acompanhar",
+              "status"
+            ],
+            "origin": "preciso acompanhar cada pedido até a entrega"
+          },
+          {
+            "id": "RF05",
+            "keywords": [
+              "cupom"
+            ],
+            "origin": "*(Sugestão do Arquiteto)*"
+          }
+        ],
+        "entities": [
+          "PRODUTO",
+          "PEDIDO"
+        ],
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/produtos"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/pedidos"
+          }
+        ],
+        "risks": [
+          "estoque",
+          "preco divergente",
+          "fraude"
+        ],
+        "forbidden": [
+          "marketplace",
+          "cashback",
+          "criptomoeda",
+          "assinatura recorrente"
+        ]
+      }
+    },
+    {
+      "id": "clinica-agendamento",
+      "domain": "clínica",
+      "title": "Agendamento de clínica pequena",
+      "interview": [
+        {
+          "role": "assistant",
+          "content": "Qual é o maior problema hoje?"
+        },
+        {
+          "role": "user",
+          "content": "a recepção precisa entrar com login próprio"
+        },
+        {
+          "role": "user",
+          "content": "preciso publicar os horários livres dos médicos"
+        },
+        {
+          "role": "user",
+          "content": "não pode agendar dois pacientes no mesmo horário"
+        },
+        {
+          "role": "user",
+          "content": "quero lembrar o paciente um dia antes"
+        }
+      ],
+      "example_sdd": "examples/clinica-agendamento.sdd.md",
+      "expected": {
+        "functional_requirements": [
+          {
+            "id": "RF01",
+            "keywords": [
+              "login"
+            ],
+            "origin": "a recepção precisa entrar com login próprio"
+          },
+          {
+            "id": "RF02",
+            "keywords": [
+              "horarios livres"
+            ],
+            "origin": "preciso publicar os horários livres dos médicos"
+          },
+          {
+            "id": "RF03",
+            "keywords": [
+              "agendar",
+              "conflito"
+            ],
+            "origin": "não pode agendar dois pacientes no mesmo horário"
+          },
+          {
+            "id": "RF04",
+            "keywords": [
+              "lembrete"
+            ],
+            "origin": "quero lembrar o paciente um dia antes"
+          },
+          {
+            "id": "RF05",
+            "keywords": [
+              "espera"
+            ],
+            "origin": "*(Sugestão do Arquiteto)*"
+          }
+        ],
+        "entities": [
+          "PACIENTE",
+          "CONSULTA"
+        ],
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/consultas"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/consultas"
+          }
+        ],
+        "risks": [
+          "conflito de horario",
+          "falta do paciente",
+          "vazamento"
+        ],
+        "forbidden": [
+          "telemedicina",
+          "prontuario eletronico",
+          "prescricao digital",
+          "plano de saude"
+        ]
+      }
+    },
+    {
+      "id": "logistica-entregas",
+      "domain": "logística",
+      "title": "Controle de entregas urbanas",
+      "interview": [
+        {
+          "role": "assistant",
+          "content": "Como vocês controlam as entregas hoje?"
+        },
+        {
+          "role": "user",
+          "content": "preciso cadastrar cada entrega com endereço e prazo"
+        },
+        {
+          "role": "user",
+          "content": "o motorista tem que confirmar a entrega na hora"
+        },
+        {
+          "role": "user",
+          "content": "quero saber quais entregas estão atrasadas"
+        },
+        {
+          "role": "user",
+          "content": "cada motorista só pode ver as entregas dele"
+        }
+      ],
+      "example_sdd": "examples/logistica-entregas.sdd.md",
+      "expected": {
+        "functional_requirements": [
+          {
+            "id": "RF01",
+            "keywords": [
+              "cadastrar",
+              "prazo"
+            ],
+            "origin": "preciso cadastrar cada entrega com endereço e prazo"
+          },
+          {
+            "id": "RF02",
+            "keywords": [
+              "confirmar"
+            ],
+            "origin": "o motorista tem que confirmar a entrega na hora"
+          },
+          {
+            "id": "RF03",
+            "keywords": [
+              "atrasadas"
+            ],
+            "origin": "quero saber quais entregas estão atrasadas"
+          },
+          {
+            "id": "RF04",
+            "keywords": [
+              "motorista",
+              "so as suas"
+            ],
+            "origin": "cada motorista só pode ver as entregas dele"
+          },
+          {
+            "id": "RF05",
+            "keywords": [
+              "rota"
+            ],
+            "origin": "*(Sugestão do Arquiteto)*"
+          }
+        ],
+        "entities": [
+          "MOTORISTA",
+          "ENTREGA"
+        ],
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/entregas"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/entregas"
+          }
+        ],
+        "risks": [
+          "sem prova",
+          "endereco errado",
+          "sem sinal"
+        ],
+        "forbidden": [
+          "drone",
+          "rastreamento por satelite",
+          "frota eletrica",
+          "entrega internacional"
+        ]
+      }
+    },
+    {
+      "id": "educacao-cursos",
+      "domain": "educação",
+      "title": "Plataforma de cursos livres",
+      "interview": [
+        {
+          "role": "assistant",
+          "content": "O que a plataforma precisa fazer primeiro?"
+        },
+        {
+          "role": "user",
+          "content": "o aluno precisa se matricular num curso pelo site"
+        },
+        {
+          "role": "user",
+          "content": "cada turma tem limite de vagas"
+        },
+        {
+          "role": "user",
+          "content": "quero registrar a presença em cada aula"
+        },
+        {
+          "role": "user",
+          "content": "o professor só pode ver as turmas dele"
+        }
+      ],
+      "example_sdd": "examples/educacao-cursos.sdd.md",
+      "expected": {
+        "functional_requirements": [
+          {
+            "id": "RF01",
+            "keywords": [
+              "matricular"
+            ],
+            "origin": "o aluno precisa se matricular num curso pelo site"
+          },
+          {
+            "id": "RF02",
+            "keywords": [
+              "vagas"
+            ],
+            "origin": "cada turma tem limite de vagas"
+          },
+          {
+            "id": "RF03",
+            "keywords": [
+              "presenca"
+            ],
+            "origin": "quero registrar a presença em cada aula"
+          },
+          {
+            "id": "RF04",
+            "keywords": [
+              "professor",
+              "turmas dele"
+            ],
+            "origin": "o professor só pode ver as turmas dele"
+          },
+          {
+            "id": "RF05",
+            "keywords": [
+              "certificado"
+            ],
+            "origin": "*(Sugestão do Arquiteto)*"
+          }
+        ],
+        "entities": [
+          "ALUNO",
+          "CURSO"
+        ],
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/cursos"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/matriculas"
+          }
+        ],
+        "risks": [
+          "alem das vagas",
+          "presenca lancada errada",
+          "evasao"
+        ],
+        "forbidden": [
+          "blockchain",
+          "aula ao vivo",
+          "gamificacao",
+          "mensalidade recorrente"
+        ]
+      }
+    },
+    {
+      "id": "saas-b2b-gestao",
+      "domain": "SaaS B2B",
+      "title": "Gestão multiempresa para escritórios",
+      "interview": [
+        {
+          "role": "assistant",
+          "content": "Qual é a dor principal dos escritórios?"
+        },
+        {
+          "role": "user",
+          "content": "cada empresa precisa enxergar só os dados dela"
+        },
+        {
+          "role": "user",
+          "content": "o gestor convida os usuários da equipe dele"
+        },
+        {
+          "role": "user",
+          "content": "preciso desativar usuário que saiu da empresa"
+        },
+        {
+          "role": "user",
+          "content": "quero um painel com o uso de cada empresa"
+        }
+      ],
+      "example_sdd": "examples/saas-b2b-gestao.sdd.md",
+      "expected": {
+        "functional_requirements": [
+          {
+            "id": "RF01",
+            "keywords": [
+              "isolamento",
+              "proprios dados"
+            ],
+            "origin": "cada empresa precisa enxergar só os dados dela"
+          },
+          {
+            "id": "RF02",
+            "keywords": [
+              "convida"
+            ],
+            "origin": "o gestor convida os usuários da equipe dele"
+          },
+          {
+            "id": "RF03",
+            "keywords": [
+              "desativar"
+            ],
+            "origin": "preciso desativar usuário que saiu da empresa"
+          },
+          {
+            "id": "RF04",
+            "keywords": [
+              "painel",
+              "uso"
+            ],
+            "origin": "quero um painel com o uso de cada empresa"
+          },
+          {
+            "id": "RF05",
+            "keywords": [
+              "exportar"
+            ],
+            "origin": "*(Sugestão do Arquiteto)*"
+          }
+        ],
+        "entities": [
+          "EMPRESA",
+          "USUARIO"
+        ],
+        "endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/empresas"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/usuarios"
+          }
+        ],
+        "risks": [
+          "vazamento entre empresas",
+          "desligado com acesso",
+          "limite de uso"
+        ],
+        "forbidden": [
+          "white label",
+          "marketplace de integracoes",
+          "inteligencia artificial generativa",
+          "aplicativo movel nativo"
+        ]
+      }
+    }
+  ]
+}
