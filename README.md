@@ -95,14 +95,15 @@ formalizeAi_v2/
 ├── scorer.py            # Avaliação de qualidade do SDD (0–18 pts)
 ├── validator.py         # Valida presença das 15 seções obrigatórias
 ├── prompt_engine.py     # Prompts de entrevista, geração e correção
-├── auth.py              # Autenticação JWT + API Key
+├── auth.py              # JWT definido (ainda não aplicado às rotas)
 ├── cache.py             # Cache híbrido Redis / memória
 ├── rate_limit.py        # Rate limiting por IP ou API Key
 ├── config.py            # Configurações via variáveis de ambiente
 ├── supabase_client.py   # Persistência Supabase com fallback /tmp
 ├── templates/
-│   └── index.html       # Frontend da aplicação
-├── static/              # Assets (CSS, JS, imagens)
+│   └── index.html       # Página mínima (entrevista + SDD + score)
+├── docs/
+│   └── exemplo-sdd.md   # SDD fictício de exemplo (score 18/18)
 ├── test_formalizeai.py  # Suite de testes (pytest)
 ├── requirements.txt
 ├── .env.example         # Template de variáveis de ambiente
@@ -113,27 +114,47 @@ formalizeAi_v2/
 
 ## 🔌 API Endpoints
 
+Rotas reais registradas em `routes.py` (blueprint com prefixo `/api`).
+Com `X_API_KEY` definida, as rotas de projeto/chat/geração/PDF/analytics
+exigem o header `X-Api-Key`; `/api/health` e `/api/models` são abertas.
+
 | Método | Rota | Descrição |
 |--------|------|-----------|
 | `GET` | `/api/health` | Status da aplicação e versão |
 | `GET` | `/api/models` | Lista de modelos Groq disponíveis |
-| `POST` | `/api/chat` | Envia mensagem para o assistente |
-| `POST` | `/api/gerar` | Força a geração do SDD completo |
-| `GET` | `/api/projeto/<nome>` | Carrega um projeto salvo |
-| `GET` | `/api/exportar/<nome>` | Exporta o SDD como PDF |
+| `GET` | `/api/projects` | Lista projetos salvos |
+| `POST` | `/api/projects` | Cria um projeto (`{"name": ..., "model": ...}`) |
+| `GET` | `/api/projects/<nome>` | Carrega um projeto salvo |
+| `PATCH` | `/api/projects/<nome>` | Atualiza modelo/status do projeto |
+| `DELETE` | `/api/projects/<nome>` | Remove o projeto |
+| `POST` | `/api/projects/<nome>/chat` | Envia mensagem para a entrevista |
+| `POST` | `/api/generate` | Gera SDD direto a partir de um `prompt` |
+| `POST` | `/api/projects/<nome>/regenerate-sdd` | Regenera o SDD do projeto |
+| `GET` | `/api/projects/<nome>/sdd/pdf` | Exporta o SDD como PDF |
+| `GET` | `/api/analytics` | Resumo de projetos (requer Supabase) |
+
+> A página mínima em `templates/index.html` conversa com essas rotas reais;
+> a raiz `/` serve essa interface.
 
 ### Exemplo de uso
 
 ```bash
-# Iniciar uma conversa
-curl -X POST http://localhost:5000/api/chat \
+# Criar projeto e iniciar a conversa
+curl -X POST http://localhost:5000/api/projects \
   -H "Content-Type: application/json" \
-  -d '{"project": "meu-projeto", "message": "Quero criar um app de delivery"}'
+  -H "X-Api-Key: $X_API_KEY" \
+  -d '{"name": "meu-projeto"}'
 
-# Forçar geração do SDD
-curl -X POST http://localhost:5000/api/gerar \
+curl -X POST http://localhost:5000/api/projects/meu-projeto/chat \
   -H "Content-Type: application/json" \
-  -d '{"project": "meu-projeto"}'
+  -H "X-Api-Key: $X_API_KEY" \
+  -d '{"message": "Quero criar um app de delivery"}'
+
+# Geração direta de SDD
+curl -X POST http://localhost:5000/api/generate \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: $X_API_KEY" \
+  -d '{"prompt": "App de delivery com pagamentos Pix"}'
 ```
 
 ---
@@ -145,11 +166,11 @@ Copie `.env.example` para `.env` e configure:
 | Variável | Obrigatório | Descrição |
 |----------|-------------|-----------|
 | `GROQ_API_KEY` | ✅ Sim | Chave da API Groq |
-| `SECRET_KEY` | ✅ Em produção | Chave para assinar tokens JWT |
+| `SECRET_KEY` | Reservada | Assinatura do JWT de `auth.py` (ainda não aplicado às rotas) |
 | `SUPABASE_URL` | ⚠️ Recomendado | URL do projeto Supabase |
 | `SUPABASE_KEY` | ⚠️ Recomendado | Chave anon do Supabase |
 | `REDIS_URL` | ⚠️ Recomendado | URL do Redis para cache persistente |
-| `X_API_KEY` | Opcional | Chave para auth de serviço |
+| `X_API_KEY` | Recomendado | Header `X-Api-Key` exigido nas rotas de projeto/chat/geração; vazio desliga essa trava |
 | `DEFAULT_MODEL` | Opcional | Modelo Groq padrão |
 | `QUALITY_THRESHOLD` | Opcional | Score mínimo do SDD (padrão: 12/18) |
 
@@ -193,7 +214,8 @@ O threshold padrão é **12/18**. Se não atingido, o Orchestrator regenera auto
 
 ## 🔐 Segurança
 
-- Autenticação via JWT (Bearer token) ou API Key (`X-Api-Key`)
+- Autenticação de serviço via API Key (`X-Api-Key`), aplicada às rotas de projeto/chat/geração/PDF/analytics quando `X_API_KEY` está definida
+- JWT (`auth.py`) está implementado, mas **ainda não é aplicado a nenhuma rota** — não conte com ele como trava de acesso
 - Rate limiting: 60 req/min por IP (configurável)
 - Headers de segurança: `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, `Permissions-Policy`
 - Secrets via variáveis de ambiente — nunca hardcoded
