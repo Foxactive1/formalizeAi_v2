@@ -54,6 +54,38 @@ class Scorer:
     # Métodos privados
     # -------------------------------------------------------------------
 
+    # Bônus estrutural só conta na seção que o contrato manda ter o elemento:
+    # Mermaid nas seções de diagrama, JSON em APIs, tabela nas seções tabulares.
+    _BONUS_SECTIONS = {
+        "mermaid": ["## 6. Arquitetura", "## 7. Modelo de Dados",
+                    "## 8. APIs", "## 11. Deploy"],
+        "json": ["## 8. APIs"],
+        "table": ["## 4. Requisitos Funcionais", "## 5. Requisitos Não Funcionais",
+                  "## 7. Modelo de Dados", "## 14. Riscos"],
+    }
+
+    @staticmethod
+    def _bonus(sdd: str) -> tuple:
+        """(pontos, hits) do bônus, conferido dentro da seção certa."""
+        def in_sections(kind, needle):
+            return any(
+                needle in Scorer._extract_section(sdd, header)
+                for header in Scorer._BONUS_SECTIONS[kind]
+            )
+
+        hits = {
+            "mermaid": in_sections("mermaid", "```mermaid"),
+            "json": in_sections("json", '{"'),
+            "table": any(
+                "|" in Scorer._extract_section(sdd, header)
+                and "-|-" in Scorer._extract_section(sdd, header)
+                for header in Scorer._BONUS_SECTIONS["table"]
+            ),
+        }
+        points = (2 if hits["mermaid"] else 0) + (1 if hits["json"] else 0) \
+            + (1 if hits["table"] else 0)
+        return points, hits
+
     @staticmethod
     def _base_score(sdd: str) -> int:
         """Cálculo heurístico original (seções + profundidade técnica)."""
@@ -201,14 +233,7 @@ class Scorer:
             return 0
 
         base = Scorer._base_score(sdd)
-        bonus = 0
-
-        if "```mermaid" in sdd:
-            bonus += 2
-        if '{"' in sdd and "}" in sdd:
-            bonus += 1
-        if "|" in sdd and "-|-" in sdd:
-            bonus += 1
+        bonus, _hits = Scorer._bonus(sdd)
 
         heuristic = min(base + bonus, Scorer.MAX_SCORE)
 
@@ -258,16 +283,15 @@ class Scorer:
                 depth_score += pts
             details.append({"criterion": term, "type": "depth", "points": pts, "hit": hit})
 
-        bonus = 0
-        if "```mermaid" in sdd:
-            bonus += 2
-            details.append({"criterion": "Diagrama Mermaid", "type": "bonus", "points": 2, "hit": True})
-        if '{"' in sdd and "}" in sdd:
-            bonus += 1
-            details.append({"criterion": "Exemplo JSON", "type": "bonus", "points": 1, "hit": True})
-        if "|" in sdd and "-|-" in sdd:
-            bonus += 1
-            details.append({"criterion": "Tabela Markdown", "type": "bonus", "points": 1, "hit": True})
+        bonus, hits = Scorer._bonus(sdd)
+        for criterion, points, hit in (
+            ("Diagrama Mermaid", 2, hits["mermaid"]),
+            ("Exemplo JSON", 1, hits["json"]),
+            ("Tabela Markdown", 1, hits["table"]),
+        ):
+            if hit:
+                details.append({"criterion": criterion, "type": "bonus",
+                                "points": points, "hit": True})
 
         heuristic = min(section_score + depth_score + bonus, Scorer.MAX_SCORE)
 

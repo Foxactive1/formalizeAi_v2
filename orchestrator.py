@@ -91,7 +91,8 @@ class Orchestrator:
 
             log.info(
                 f"Ciclo {cycle}: heuristic_score={score}/{Scorer.MAX_SCORE} "
-                f"valid={validation['valid']} missing={len(validation['missing'])}"
+                f"valid={validation['valid']} missing={len(validation['missing'])} "
+                f"structural_issues={len(validation.get('issues') or [])}"
             )
 
             if validation["valid"] and score >= QUALITY_THRESHOLD:
@@ -141,7 +142,9 @@ class Orchestrator:
             "validation": validation,
             "breakdown": breakdown,
             "warning": (
-                f"Score {score}/{Scorer.MAX_SCORE} abaixo do threshold {QUALITY_THRESHOLD} "
-                f"após {self.MAX_CYCLES} ciclos. Revisão manual recomendada."
+                f"Não aprovado após {self.MAX_CYCLES} ciclos "
+                f"(score {score}/{Scorer.MAX_SCORE}, threshold {QUALITY_THRESHOLD}, "
+                f"{len(validation.get('issues') or [])} falta(s) estrutural(is)). "
+                "Revisão manual recomendada."
             ),
         })

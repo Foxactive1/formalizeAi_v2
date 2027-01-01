@@ -16,23 +16,142 @@ from orchestrator import Orchestrator, _extract_sdd
 
 # Fixture: SDD completo reutilizável nos testes
 SDD_BASE = "\n".join(REQUIRED_SECTIONS)
-SDD_COM_BONUS = (
-    SDD_BASE
-    + "\n```mermaid\ngraph TD;\n```\n"
-    + '{"exemplo": "json"}\n'
-    + "| Tabela | Teste |\n|--------|-------|\n"
-    + "POST /api/v1/test GET VARCHAR INTEGER JWT bcrypt ADR-001 v1.0"
-)
+
+# SDD completo de verdade: 15 seções com a estrutura mínima do contrato
+# (tabela de RF com critério, diagramas certos, ADR com 3 campos etc.).
+SDD_COMPLETO = """## 1. Visão Geral
+Projeto Exemplo, versão 1.0 do documento. Sistema que resolve o problema de
+agendamento manual com agenda online para clínicas pequenas.
+
+## 2. Objetivos de Negócio
+Reduzir faltas em 30%. KPI principal: agendamentos confirmados por semana,
+meta de 500 no primeiro trimestre.
+
+## 3. Stakeholders
+Dono da clínica, recepção e paciente. Perfis de acesso (RBAC): admin,
+recepção e paciente, cada um com permissões próprias.
+
+## 4. Requisitos Funcionais
+| ID | Nome | Descrição | Prioridade | Critério de Aceitação |
+|---|---|---|---|---|
+| RF01 | Login | Autenticar usuário | Alta | Token válido em até 1s |
+| RF02 | Cadastro | Cadastrar clínica | Alta | Clínica aparece na busca |
+| RF03 | Agenda | Publicar horários | Alta | Horário visível ao paciente |
+| RF04 | Reserva | Agendar horário | Alta | Conflito é recusado |
+| RF05 | Lembrete | Avisar paciente | Média | Lembrete 24h antes |
+
+## 5. Requisitos Não Funcionais
+| Categoria | Descrição | Métrica Alvo |
+|---|---|---|
+| Performance | Resposta da API | p95 abaixo de 300 ms |
+| Segurança | Criptografia e OWASP | 100% das senhas com hash |
+| Disponibilidade | Uptime comercial | 99,5% ao mês |
+| Escalabilidade | Clínicas simultâneas | 1000 clínicas |
+| Usabilidade | Agendar pelo celular | menos de 2 minutos |
+
+## 6. Arquitetura
+Monolito modular em Python/Flask com PostgreSQL, padrão MVC com justificativa
+de simplicidade operacional para time pequeno.
+```mermaid
+flowchart TD
+  Paciente --> API[API Flask]
+  API --> DB[(PostgreSQL)]
+```
+
+## 7. Modelo de Dados
+```mermaid
+erDiagram
+  CLINICA ||--o{ AGENDAMENTO : recebe
+```
+| Nome da Tabela | Campo | Tipo | Descrição | Restrições |
+|---|---|---|---|---|
+| clinicas | id | INTEGER | Identificador | PK |
+| clinicas | nome | VARCHAR(120) | Nome da clínica | Unique |
+| agendamentos | clinica_id | INTEGER | Clínica dona | FK |
+
+## 8. APIs
+Base URL: https://api.exemplo.com/v1.0 — endpoints GET /v1/horarios e
+POST /v1/agendamentos, com header Authorization: Bearer <token>.
+Request:
+```json
+{"clinica_id": 1, "paciente": "Exemplo"}
+```
+Response de sucesso (201):
+```json
+{"id": 10, "status": "confirmado"}
+```
+Response de erro (409, horário ocupado):
+```json
+{"erro": "horario_ocupado"}
+```
+```mermaid
+sequenceDiagram
+  Paciente->>API: POST /v1/agendamentos
+  API-->>Paciente: 201 confirmado
+```
+
+## 9. Segurança
+Autenticação JWT com OAuth2, senhas com bcrypt, dados sensíveis com AES-256,
+headers de segurança CSP, HSTS e X-Frame-Options em todas as respostas.
+
+## 10. Observabilidade
+Logs estruturados em JSON com níveis, métricas de negócio e infraestrutura
+via Prometheus e tracing distribuído entre serviços.
+
+## 11. Deploy
+Pipeline CI/CD com GitHub Actions; ambientes dev, staging e produção.
+```mermaid
+flowchart TD
+  LB[Load Balancer] --> App[Instância da app]
+  App --> DB[(PostgreSQL)]
+  App --> Redis[(Redis)]
+```
+
+## 12. ADRs
+ADR-001 Monolito modular. Contexto: time pequeno. Decisão: monolito modular.
+Consequências: deploy simples, escala vertical limitada.
+ADR-002 PostgreSQL único. Contexto: consistência da agenda. Decisão:
+PostgreSQL como fonte da verdade. Consequências: menos peças, gargalo futuro.
+
+## 13. Testes
+Pirâmide: unitários nas regras, integração API+banco e E2E do agendamento,
+com pytest e Cypress; cobertura das regras críticas acima de 80%.
+
+## 14. Riscos
+| Risco | Probabilidade | Impacto | Plano de Contingência |
+|---|---|---|---|
+| Conflito de horário | Média | Alto | Trava transacional |
+| Provedor de SMS fora | Baixa | Médio | Fila com retry |
+| Vazamento de dados | Baixa | Alto | Minimização e auditoria |
+
+## 15. Roadmap
+MVP v1.0: agenda e lembretes. Versões futuras: v1.1 pagamento antecipado,
+2.0 relatórios de ocupação.
+"""
+
+# Bônus só conta na seção certa: o documento completo já tem Mermaid em
+# Arquitetura, JSON em APIs e tabela em RF, então ele é o caso de score máximo.
+SDD_COM_BONUS = SDD_COMPLETO
 
 # -----------------------------------------------------------------------
 # 1. Testes do Validador (validator.py) — originais preservados
 # -----------------------------------------------------------------------
 
 def test_validator_completo():
-    """SDD com todas as seções obrigatórias deve ser válido."""
-    result = Validator.validate(SDD_BASE)
+    """SDD completo (headers + estrutura mínima) deve ser válido."""
+    result = Validator.validate(SDD_COMPLETO)
     assert result["valid"] is True
     assert len(result["missing"]) == 0
+    assert result["structural_ok"] is True
+    assert result["issues"] == []
+
+
+def test_validator_so_headers_nao_e_valido():
+    """15 headers sem conteúdo não aprovam mais: falta estrutura."""
+    result = Validator.validate(SDD_BASE)
+    assert result["missing"] == []
+    assert result["valid"] is False
+    assert result["structural_ok"] is False
 
 
 def test_validator_incompleto():
@@ -310,20 +429,27 @@ def test_system_prompt_mantem_exigencias_de_profundidade():
 
 
 def test_validador_aceita_documento_montado_do_contrato():
-    """Documento com os headers do contrato, na ordem, deve ser válido."""
+    """Headers do contrato na ordem: nada faltando, mas estrutura é cobrada."""
     sdd = "\n\n".join(f"{header}\nConteúdo da seção." for header in REQUIRED_SECTIONS)
     result = Validator.validate(sdd)
-    assert result["valid"] is True
     assert result["missing"] == []
+    assert result["valid"] is False  # uma linha por seção não é estrutura
+    assert result["issues"]
 
 
-def test_exemplo_sdd_continua_valido():
-    """docs/exemplo-sdd.md deve continuar passando no Validator."""
+def test_exemplo_sdd_headers_ok_mas_estrutura_rasa_reprova():
+    """O exemplo antigo tem os 15 headers, mas reprova na estrutura mínima."""
     caminho = os.path.join(os.path.dirname(__file__), "docs", "exemplo-sdd.md")
     with open(caminho, encoding="utf-8") as f:
         result = Validator.validate(f.read())
-    assert result["valid"] is True
     assert result["missing"] == []
+    assert result["valid"] is False
+    secoes_reprovadas = {h for h, d in result["structural"].items() if not d["ok"]}
+    # RF em lista, RNF sem tabela, sem erDiagram/sequence/deploy, ADR de 1 linha,
+    # riscos em bullets: o validador aponta cada seção.
+    assert {"## 4. Requisitos Funcionais", "## 5. Requisitos Não Funcionais",
+            "## 7. Modelo de Dados", "## 8. APIs", "## 11. Deploy",
+            "## 12. ADRs", "## 14. Riscos"} <= secoes_reprovadas
 
 
 def test_fix_prompt_lista_headers_exatos_faltantes():
@@ -342,3 +468,52 @@ def test_force_generation_lista_headers_exatos():
     prompt = PromptEngine.force_generation()
     for header in REQUIRED_SECTIONS:
         assert header in prompt
+
+
+# -----------------------------------------------------------------------
+# 8. Validador estrutural por seção + bônus na seção certa
+# -----------------------------------------------------------------------
+
+def test_estrutural_documento_completo_passa_por_secao():
+    result = Validator.validate(SDD_COMPLETO)
+    assert all(d["ok"] for d in result["structural"].values())
+    assert list(result["structural"]) == REQUIRED_SECTIONS
+
+
+def test_estrutural_aponta_falta_legivel_por_secao():
+    sdd = SDD_COMPLETO.replace("erDiagram", "flowchart TD")
+    result = Validator.validate(sdd)
+    assert result["valid"] is False
+    assert any("erDiagram" in issue for issue in result["issues"])
+    assert result["structural"]["## 7. Modelo de Dados"]["ok"] is False
+    assert result["structural"]["## 6. Arquitetura"]["ok"] is True
+
+
+def test_bonus_fora_da_secao_certa_nao_conta():
+    """Mermaid/JSON/tabela jogados no Roadmap não geram bônus."""
+    sdd = SDD_BASE + (
+        "\n```mermaid\nflowchart TD\n```\n"
+        + '{"exemplo": "json"}\n'
+        + "| A | B |\n|---|---|\n| 1 | 2 |\n"
+    )
+    assert Scorer.breakdown(sdd)["bonus"] == 0
+
+
+def test_fix_prompt_lista_faltas_estruturais():
+    validation = Validator.validate(SDD_BASE)
+    prompt = PromptEngine.fix_prompt(validation, 10, 18)
+    assert "Faltas estruturais por seção" in prompt
+    assert "## 4. Requisitos Funcionais" in prompt
+    assert "Critério de Aceitação" in prompt
+
+
+@patch("orchestrator.generate_with_fallback")
+def test_orchestrator_nao_aprova_documento_raso(mock_generate):
+    """Headers + palavras-chave sem estrutura: needs_review, sem aprovação."""
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_BASE
+    orch = Orchestrator(model="test-model")
+    result = orch.run([{"role": "user", "content": "Crie um SDD raso"}])
+    assert result["status"] == "needs_review"
+    assert result["validation"]["structural_ok"] is False
+    assert result["validation"]["issues"]
+    assert mock_generate.call_count == orch.MAX_CYCLES
