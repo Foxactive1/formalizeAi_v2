@@ -32,13 +32,13 @@ Dono da clínica, recepção e paciente. Perfis de acesso (RBAC): admin,
 recepção e paciente, cada um com permissões próprias.
 
 ## 4. Requisitos Funcionais
-| ID | Nome | Descrição | Prioridade | Critério de Aceitação |
-|---|---|---|---|---|
-| RF01 | Login | Autenticar usuário | Alta | Token válido em até 1s |
-| RF02 | Cadastro | Cadastrar clínica | Alta | Clínica aparece na busca |
-| RF03 | Agenda | Publicar horários | Alta | Horário visível ao paciente |
-| RF04 | Reserva | Agendar horário | Alta | Conflito é recusado |
-| RF05 | Lembrete | Avisar paciente | Média | Lembrete 24h antes |
+| ID | Nome | Descrição | Prioridade | Critério de Aceitação | Origem |
+|---|---|---|---|---|---|
+| RF01 | Login | Autenticar usuário | Alta | Token válido em até 1s | "a recepção precisa entrar com login" |
+| RF02 | Cadastro | Cadastrar clínica | Alta | Clínica aparece na busca | "quero cadastrar minha clínica" |
+| RF03 | Agenda | Publicar horários | Alta | Horário visível ao paciente | "preciso publicar os horários livres" |
+| RF04 | Reserva | Agendar horário | Alta | Conflito é recusado | "não pode agendar dois no mesmo horário" |
+| RF05 | Lembrete | Avisar paciente | Média | Lembrete 24h antes | *(Sugestão do Arquiteto)* |
 
 ## 5. Requisitos Não Funcionais
 | Categoria | Descrição | Métrica Alvo |
@@ -456,11 +456,15 @@ def test_exemplo_sdd_headers_ok_mas_estrutura_rasa_reprova():
     assert result["missing"] == []
     assert result["valid"] is False
     secoes_reprovadas = {h for h, d in result["structural"].items() if not d["ok"]}
-    # RF em lista, RNF sem tabela, sem erDiagram/sequence/deploy, ADR de 1 linha,
-    # riscos em bullets: o validador aponta cada seção.
-    assert {"## 4. Requisitos Funcionais", "## 5. Requisitos Não Funcionais",
+    # RNF sem tabela, sem erDiagram/sequence/deploy, ADR de 1 linha, riscos
+    # em bullets: o validador aponta cada seção. A tabela de RF do exemplo
+    # já segue o contrato (incl. Origem), então a seção 4 não reprova.
+    assert {"## 5. Requisitos Não Funcionais",
             "## 7. Modelo de Dados", "## 8. APIs", "## 11. Deploy",
             "## 12. ADRs", "## 14. Riscos"} <= secoes_reprovadas
+    assert "## 4. Requisitos Funcionais" not in secoes_reprovadas
+    assert result["grounding"]["from_user"] == 4
+    assert result["grounding"]["suggested"] == 1
 
 
 def test_fix_prompt_lista_headers_exatos_faltantes():
@@ -770,3 +774,108 @@ def test_reviewer_sem_chave_degrada_declarando():
     assert result["ran"] is False
     assert result["degraded"] is True
     assert "GROQ_API_KEY" in result["reason"]
+
+
+# -----------------------------------------------------------------------
+# Grounding/rastreabilidade RF -> origem (contrato, validador, revisor)
+# -----------------------------------------------------------------------
+
+def test_grounding_rf_com_citacao_passa_e_conta():
+    """RF com citação da entrevista passa; contagem separa usuário/sugestão."""
+    result = Validator.validate(SDD_COMPLETO)
+    assert result["valid"] is True
+    assert result["grounding_ok"] is True
+    assert result["grounding"]["total"] == 5
+    assert result["grounding"]["from_user"] == 4
+    assert result["grounding"]["suggested"] == 1
+    assert result["grounding"]["missing"] == []
+
+
+def test_grounding_rf_sem_origem_reprova_apontando_o_rf():
+    """Origem vazia reprova nomeando o RF, mesmo com o resto completo."""
+    sdd = SDD_COMPLETO.replace(
+        '| "não pode agendar dois no mesmo horário" |', "|  |")
+    result = Validator.validate(sdd)
+    assert result["valid"] is False
+    assert result["grounding_ok"] is False
+    assert result["grounding"]["missing"] == ["RF04"]
+    assert any("RF04" in i and "sem origem" in i for i in result["issues"])
+    assert result["structural"]["## 4. Requisitos Funcionais"]["ok"] is False
+
+
+def test_grounding_sem_coluna_origem_reprova_todos():
+    """Tabela antiga, sem coluna Origem: todos os RFs sem rastreabilidade."""
+    sdd = SDD_COMPLETO.replace(" | Origem |", " |")
+    for origem in ('| "a recepção precisa entrar com login" |',
+                   '| "quero cadastrar minha clínica" |',
+                   '| "preciso publicar os horários livres" |',
+                   '| "não pode agendar dois no mesmo horário" |',
+                   "| *(Sugestão do Arquiteto)* |"):
+        sdd = sdd.replace(origem, "|")
+    result = Validator.validate(sdd)
+    assert result["valid"] is False
+    assert result["grounding"]["missing"] == [
+        "RF01", "RF02", "RF03", "RF04", "RF05"]
+
+
+def test_grounding_sugestao_marcada_passa_e_conta_a_parte():
+    """Sugestão declarada não reprova e é contada separada do usuário."""
+    sdd = SDD_COMPLETO.replace(
+        '| "a recepção precisa entrar com login" |',
+        "| *(Sugestão do Arquiteto)* |")
+    result = Validator.validate(sdd)
+    assert result["valid"] is True
+    assert result["grounding"]["from_user"] == 3
+    assert result["grounding"]["suggested"] == 2
+
+
+def test_grounding_contrato_e_prompt_pedem_origem():
+    """Contrato único: SECTION_REQUIREMENTS e prompt gerado pedem Origem."""
+    assert "Origem" in SECTION_REQUIREMENTS["## 4. Requisitos Funcionais"]
+    assert "Origem" in SYSTEM_PROMPT
+    assert "Nunca invente uma fala do usuário" in SYSTEM_PROMPT
+    assert "Origem" in PromptEngine.force_generation()
+
+
+def test_fix_prompt_lista_rfs_sem_origem_sem_inventar_fala():
+    sdd = SDD_COMPLETO.replace(
+        '| "não pode agendar dois no mesmo horário" |', "|  |")
+    validation = Validator.validate(sdd)
+    prompt = PromptEngine.fix_prompt(validation, 17, 18)
+    assert "RFs sem origem declarada" in prompt
+    assert "RF04" in prompt
+    assert "NUNCA invente uma fala" in prompt
+    assert "*(Sugestão do Arquiteto)*" in prompt
+
+
+@patch("reviewer.GROQ_API_KEY", "chave-de-teste")
+@patch("groq_client.generate_response")
+def test_revisor_aponta_invencao_sem_origem_mesmo_se_llm_aprovar(mock_generate):
+    """Gate determinístico: LLM aprova, mas RF sem origem vira issue alta."""
+    from reviewer import CriticalReviewer
+    mock_generate.return_value = '{"verdict": "approved", "issues": []}'
+    sdd = SDD_COMPLETO.replace(
+        '| "não pode agendar dois no mesmo horário" |', "|  |")
+    result = CriticalReviewer.review(
+        sdd, [{"role": "user", "content": "Agenda para clínicas"}])
+    assert result["approved"] is False
+    assert result["verdict"] == "rejected"
+    assert any("RF04" in i["issue"] and i["severity"] == "alta"
+               and i["section"] == "## 4. Requisitos Funcionais"
+               for i in result["issues"])
+    # O prompt do revisor manda conferir a coluna Origem contra a entrevista.
+    prompt = mock_generate.call_args[0][0][0]["content"]
+    assert "coluna Origem" in prompt
+    assert "NÃO puna" in prompt
+
+
+@patch("reviewer.GROQ_API_KEY", "chave-de-teste")
+@patch("groq_client.generate_response")
+def test_revisor_nao_pune_sugestao_marcada(mock_generate):
+    """Sugestão declarada na Origem não gera issue do gate determinístico."""
+    from reviewer import CriticalReviewer
+    mock_generate.return_value = '{"verdict": "approved", "issues": []}'
+    result = CriticalReviewer.review(
+        SDD_COMPLETO, [{"role": "user", "content": "Agenda para clínicas"}])
+    assert result["approved"] is True
+    assert result["issues"] == []

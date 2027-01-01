@@ -4,9 +4,11 @@
 # promete conteúdo mínimo por seção; este validador cobra esse mínimo de
 # forma determinística: tabela de RF com critério de aceitação, diagramas
 # Mermaid do tipo certo na seção certa, ADR com os três campos etc.
-# "valid" só é True sem header faltando, sem falta estrutural E sem
-# divergência de consistência cruzada entre seções — documento raso ou
-# incoerente (RF sem teste, entidade sem API) não aprova mais.
+# "valid" só é True sem header faltando, sem falta estrutural, sem
+# divergência de consistência cruzada entre seções E com grounding:
+# cada RF declara a Origem (citação da entrevista ou marcador de
+# sugestão) — documento raso, incoerente (RF sem teste, entidade sem
+# API) ou com requisito inventado sem origem não aprova mais.
 import re
 import unicodedata
 
@@ -88,8 +90,15 @@ def _check(body: str, header: str) -> list:
              "tabela de RF com coluna Critério de Aceitação")
         need("prioridade" in _table_header(body),
              "tabela de RF com coluna Prioridade")
+        need("origem" in _table_header(body),
+             "tabela de RF com coluna Origem (citação da entrevista ou "
+             "*(Sugestão do Arquiteto)*)")
         need(len(_table_rows(body)) >= 5,
              f"tabela de RF com pelo menos 5 linhas (tem {len(_table_rows(body))})")
+        for rf in rf_grounding(body)["missing"]:
+            issues.append(
+                f"{rf} sem origem declarada (cite a fala do usuário ou "
+                "marque *(Sugestão do Arquiteto)*)")
     elif header == "## 5. Requisitos Não Funcionais":
         need("metrica" in _table_header(body),
              "tabela de RNF com coluna Métrica Alvo")
@@ -191,6 +200,58 @@ def _rf_ids(body: str) -> list:
     return ids
 
 
+# Origem vazia/placeholder não é rastreabilidade.
+_ORIGEM_VAZIA = {"", "-", "—", "–", "n/a", "na", "nao informado",
+                 "nao informada", "sem origem", "tbd", "..."}
+
+
+def _cells(row: str) -> list:
+    return [c.strip() for c in row.strip().strip("|").split("|")]
+
+
+def rf_grounding(body: str) -> dict:
+    """Rastreabilidade RF -> origem na seção de Requisitos Funcionais.
+
+    Cada RF da tabela declara a Origem: citação curta da fala do usuário
+    na entrevista ou o marcador *(Sugestão do Arquiteto)*. Retorna
+    {total, from_user, suggested, missing, origins}: sugestão marcada é
+    aceita e contada à parte; RF sem coluna Origem, com origem vazia ou
+    fora de tabela cai em missing, nomeado pelo ID.
+    """
+    header_cells = [_norm(c) for c in _cells(_table_header(body or ""))]
+    origem_idx = next(
+        (i for i, c in enumerate(header_cells) if "origem" in c), None)
+    origins = {}
+    missing = []
+    from_user = suggested = 0
+    for row in _table_rows(body or ""):
+        cells = _cells(row)
+        match = _RF_RE.search(cells[0]) if cells else None
+        if not match:
+            continue
+        rf = f"RF{int(match.group(1)):02d}"
+        origem = cells[origem_idx].strip() \
+            if origem_idx is not None and origem_idx < len(cells) else ""
+        origins[rf] = origem
+        if _norm(origem).strip(" .") in _ORIGEM_VAZIA:
+            missing.append(rf)
+        elif "sugestao do arquiteto" in _norm(origem):
+            suggested += 1
+        else:
+            from_user += 1
+    if not origins:
+        # RF fora de tabela (lista) não tem onde declarar origem.
+        missing = _rf_ids(body or "")
+        origins = {rf: "" for rf in missing}
+    return {
+        "total": len(origins),
+        "from_user": from_user,
+        "suggested": suggested,
+        "missing": missing,
+        "origins": origins,
+    }
+
+
 def _stem(word: str) -> str:
     """Radical simples p/ casar clinicas/clinica, agendamentos/agendamento."""
     w = _norm(word).strip("`_ ")
@@ -289,11 +350,12 @@ def cross_section_issues(sdd: str) -> dict:
 class Validator:
     @staticmethod
     def validate(sdd: str) -> dict:
-        """valid = headers + estrutura mínima + consistência cruzada.
+        """valid = headers + estrutura + consistência cruzada + grounding.
 
         Retorna também o detalhe legível: structural[header] = {ok, issues},
-        consistency[header] = [divergências] e issues = lista plana
-        "header: falta" (estrutural + cruzada) para prompt/log.
+        consistency[header] = [divergências], grounding = {total, from_user,
+        suggested, missing, origins} (RFs do usuário vs sugeridos) e
+        issues = lista plana "header: falta" para prompt/log.
         """
         if not sdd:
             structural = {
@@ -307,6 +369,10 @@ class Validator:
                 "consistency": {h: [] for h in REQUIRED_SECTIONS},
                 "consistency_ok": True,
                 "consistency_issues": [],
+                "grounding": {"total": 0, "from_user": 0, "suggested": 0,
+                              "missing": [], "origins": {}},
+                "grounding_ok": False,
+                "grounding_issues": [],
                 "issues": [f"{h}: seção ausente" for h in REQUIRED_SECTIONS],
             }
         sdd_lower = sdd.lower()
@@ -325,6 +391,12 @@ class Validator:
             structural[header] = {"ok": not sec_issues, "issues": sec_issues}
             issues.extend(f"{header}: {issue}" for issue in sec_issues)
         structural_ok = not issues
+        grounding = rf_grounding(bodies.get("## 4. Requisitos Funcionais", ""))
+        grounding_issues = [
+            f"## 4. Requisitos Funcionais: {rf} sem origem declarada "
+            "(cite a fala do usuário ou marque *(Sugestão do Arquiteto)*)"
+            for rf in grounding["missing"]
+        ]
         consistency = cross_section_issues(sdd)
         consistency_issues = [
             f"{header}: {issue}"
@@ -332,12 +404,16 @@ class Validator:
             for issue in consistency[header]
         ]
         return {
-            "valid": not missing and structural_ok and not consistency_issues,
+            "valid": not missing and structural_ok and not consistency_issues
+                     and not grounding_issues,
             "missing": missing,
             "structural": structural,
             "structural_ok": structural_ok,
             "consistency": consistency,
             "consistency_ok": not consistency_issues,
             "consistency_issues": consistency_issues,
+            "grounding": grounding,
+            "grounding_ok": not grounding_issues,
+            "grounding_issues": grounding_issues,
             "issues": issues + consistency_issues,
         }

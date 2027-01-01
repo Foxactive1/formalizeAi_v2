@@ -144,6 +144,12 @@ def _build_prompt(sdd: str, messages: list) -> tuple:
         "entidade, endpoint ou tecnologia que não conversa com o resto); "
         "lacuna relevante para implementar; ou invenção sem base na "
         "entrevista que NÃO esteja marcada como *(Sugestão do Arquiteto)*. "
+        "Grounding dos RFs: confira a coluna Origem da tabela de Requisitos "
+        "Funcionais — RF sem origem, com origem vazia ou com citação que "
+        "não consta nas falas do usuário abaixo é invenção sem origem: "
+        "issue de severidade alta na seção ## 4. Requisitos Funcionais, "
+        "nomeando o RF. RF com *(Sugestão do Arquiteto)* na Origem é "
+        "sugestão declarada: NÃO puna nem reprove por isso. "
         "Não reprove por estilo nem por preferência pessoal.\n\n"
         f"Contrato (header exato e conteúdo mínimo de cada seção):\n{contract}\n\n"
         f"Entrevista (falas do usuário, limite de "
@@ -214,6 +220,44 @@ def _parse_verdict(raw: str) -> dict:
     }
 
 
+def _grounding_issues(sdd: str) -> list:
+    """Invenção sem origem não depende do humor do modelo: RF sem Origem
+    declarada vira issue alta determinística, mesmo se o LLM aprovar.
+    Sugestão marcada não entra aqui — não é punida."""
+    from validator import Validator
+
+    grounding = Validator.validate(sdd or "")["grounding"]
+    return [
+        {
+            "section": "## 4. Requisitos Funcionais",
+            "issue": (
+                f"{rf} sem origem declarada: cite a fala do usuário na "
+                "entrevista ou marque *(Sugestão do Arquiteto)* na coluna "
+                "Origem (invenção sem origem não aprova)"),
+            "severity": "alta",
+        }
+        for rf in grounding["missing"]
+    ]
+
+
+def _apply_grounding_gate(result: dict, sdd: str) -> dict:
+    """Mescla as issues determinísticas de grounding no veredito do LLM."""
+    extra = [
+        item for item in _grounding_issues(sdd)
+        if not any(item["issue"].split(" sem origem")[0] in existing["issue"]
+                   for existing in result["issues"])
+    ]
+    if not extra:
+        return result
+    result["issues"] = result["issues"] + extra
+    for item in extra:
+        result["issues_by_section"].setdefault(
+            item["section"], []).append(item["issue"])
+    result["approved"] = False
+    result["verdict"] = "rejected"
+    return result
+
+
 class CriticalReviewer:
     """Gate de revisão crítica; ver review() para o contrato do retorno."""
 
@@ -243,7 +287,7 @@ class CriticalReviewer:
                 [{"role": "user", "content": prompt}],
                 model=REVIEW_MODEL,
             )
-            result = _parse_verdict(raw)
+            result = _apply_grounding_gate(_parse_verdict(raw), sdd)
         except Exception as e:
             log.warning(f"Revisão crítica falhou ({e}) — degradação declarada")
             result = _degraded_result(
