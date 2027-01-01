@@ -3,8 +3,8 @@ import { el } from "../dom.js";
 // Entrevista: bolhas com autor identificável, aria-live, estado vazio
 // com pergunta inicial e contador de respostas do usuário.
 export const FIRST_QUESTION =
-  "Para começar: qual problema o sistema resolve, quem vai usar e " +
-  "quais são as 3 coisas mais importantes que ele precisa fazer?";
+  "Comece pelo roteiro guiado acima, um tema de cada vez — ou " +
+  "escreva livre aqui embaixo e o arquiteto aprofunda com você.";
 
 export class Chat {
   constructor(container, emptyBox, counter) {

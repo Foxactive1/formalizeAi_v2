@@ -12,6 +12,8 @@ from config import AVAILABLE_MODELS, DEFAULT_MODEL, X_API_KEY, QUALITY_THRESHOLD
 from supabase_client import load_project, save_project, save_sdd, get_supabase
 from groq_client import generate_response
 from orchestrator import Orchestrator
+from interview import (GUIDED_TOPICS, format_answer, format_skip,
+                       guided_progress, topic_by_id)
 from scorer import Scorer
 from cache import CACHE, _redis_client
 from rate_limit import rate_limit
@@ -314,6 +316,9 @@ def create_project():
         # fingir que criou um projeto novo vazio.
         "existed": existed,
         "user_messages": _user_message_count(project_data),
+        # Roteiro guiado: progresso derivado do histórico, a tela
+        # renderiza pergunta/exemplo/progresso sem duplicar a lista.
+        "interview": guided_progress(project_data.get("messages", [])),
         "source": project_data.get("_source", "unknown"),
     })
 
@@ -329,6 +334,7 @@ def get_project(project_name):
         "project": project_name,
         "exists": exists,
         "user_messages": _user_message_count(data),
+        "interview": guided_progress(data.get("messages", [])),
         # Histórico visível: a mensagem de sistema é interna.
         "messages": [m for m in data.get("messages", [])
                      if m.get("role") in ("user", "assistant")],
@@ -445,10 +451,69 @@ def chat(project_name):
         "sdd_generated": orch_result is not None,
         "sdd_path": sdd_path,
         "sdd_content": sdd_content,
+        "interview": guided_progress(messages),
     }
     if orch_result:
         response_payload["orchestrator"] = _verdict_fields(orch_result)
     return jsonify(response_payload)
+
+# ------------------------- Entrevista guiada -------------------------
+@api_bp.route("/projects/<project_name>/interview/answer", methods=["POST"])
+@require_api_key
+@rate_limit
+@validate_project_route
+def interview_answer(project_name):
+    """Registra resposta (ou pulo) de um tema do roteiro guiado.
+
+    Sem chamada ao modelo: a resposta vira fala do usuário no
+    histórico, marcada com o tema, e é essa fala que a coluna
+    Origem dos RFs cita. Pular declara que o tema vira sugestão
+    do arquiteto. Devolve o progresso para a tela avançar.
+    """
+    body = request.json or {}
+    topic = topic_by_id(body.get("topic", ""))
+    if topic is None:
+        return jsonify({
+            "error": "Tema inválido. Temas do roteiro: "
+                     + ", ".join(t["id"] for t in GUIDED_TOPICS),
+        }), 400
+
+    project_data = load_project(project_name)
+    if not project_data["messages"]:
+        project_data["messages"].append(
+            {"role": "system", "content": SYSTEM_PROMPT})
+    progress = guided_progress(project_data["messages"])
+    current = next(t for t in progress["topics"]
+                   if t["id"] == topic["id"])
+
+    if body.get("skipped"):
+        if current["status"] == "answered":
+            return jsonify({
+                "error": f"O tema \"{topic['title']}\" já foi "
+                         "respondido; não dá para pular depois.",
+                "interview": progress,
+            }), 400
+        message = format_skip(topic)
+        status = "skipped"
+    else:
+        try:
+            answer = _validate_message(body.get("answer", ""))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        message = format_answer(topic, answer)
+        status = "answered"
+
+    project_data["messages"].append({"role": "user", "content": message})
+    save_project(project_name, project_data)
+    return jsonify({
+        "project": project_name,
+        "topic": topic["id"],
+        "status": status,
+        # A fala registrada, para a tela mostrar no histórico.
+        "message": message,
+        "user_messages": _user_message_count(project_data),
+        "interview": guided_progress(project_data["messages"]),
+    })
 
 # ------------------------- Direct Generation -------------------------
 @api_bp.route("/generate", methods=["POST"])
@@ -498,6 +563,22 @@ def regenerate_sdd(project_name):
                      "antes de gerar, ou confirme gerar só com sugestões.",
             "code": "sem_entrevista",
         }), 400
+    progress = guided_progress(project_data["messages"])
+    if (progress["pending"]
+            and not body.get("confirm_incomplete")
+            and not body.get("confirm_suggestions")):
+        # Gerar cedo continua possível, mas com confirmação honesta
+        # do que o roteiro ainda não cobriu — tema sem resposta vira
+        # sugestão do arquiteto, nunca fala inventada do usuário.
+        return jsonify({
+            "error": "Entrevista guiada incompleta: faltam "
+                     + ", ".join(progress["missing"])
+                     + ". Responda esses temas ou confirme gerar "
+                       "assim mesmo (o que falta vira sugestão do "
+                       "arquiteto).",
+            "code": "entrevista_incompleta",
+            "interview": progress,
+        }), 400
 
     try:
         result = _generate_sdd_for_project(project_data)
@@ -520,6 +601,7 @@ def regenerate_sdd(project_name):
         "project": project_name,
         "sdd_content": result["sdd"],
         "sdd_path": sdd_path,
+        "interview": progress,
         **_verdict_fields(result),
     })
 

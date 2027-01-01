@@ -1153,7 +1153,10 @@ def test_regenerate_repassa_veredito_completo(
     }
     mock_orch_cls.return_value.run.return_value = _orch_result_needs_review()
 
-    response = client.post("/api/projects/projeto/regenerate-sdd", json={})
+    # Entrevista livre sem roteiro guiado: gerar exige confirmação
+    # explícita do que falta (entrevista_incompleta sem ela).
+    response = client.post("/api/projects/projeto/regenerate-sdd",
+                           json={"confirm_incomplete": True})
 
     assert response.status_code == 200
     _assert_veredito_completo(response.get_json())
@@ -1319,7 +1322,7 @@ def test_interface_componentes_js_e_index_enxuto():
     html = _ler_static("templates", "index.html")
     for element_id in (
             "project", "apikey", "create", "refresh-projects",
-            "project-list", "active-project", "chat", "chat-empty",
+            "project-list", "active-project", "guided", "chat", "chat-empty",
             "chat-counter", "message", "send", "regen", "result",
             "result-title", "score", "verdict", "toc", "document",
             "copy-md", "download-md", "pdf"):
@@ -1345,6 +1348,10 @@ def test_interface_componentes_js_e_index_enxuto():
             "Corte de aprovação", "Nota por seção (piores primeiro)",
             "Origem dos requisitos", "Revisão crítica", "Próximo passo",
             "textContent"),
+        ("static", "js", "components", "guided.js"): (
+            "Entrevista guiada", "Pular tema",
+            "sugestão do arquiteto", "Falta responder",
+            "guided-answer", "aria-live"),
         ("static", "js", "components", "document.js"): (
             "Índice do documento", "Diagrama Mermaid", "createElement"),
     }
@@ -1414,3 +1421,161 @@ def test_gerar_sem_entrevista_exige_confirmacao(
     assert response.status_code == 400
     assert response.get_json()["code"] == "sem_entrevista"
     mock_orch_cls.assert_not_called()
+
+
+# -----------------------------------------------------------------------
+# 8. Entrevista guiada (roteiro, progresso, pulo, gerar cedo)
+# -----------------------------------------------------------------------
+
+from interview import GUIDED_TOPICS, format_answer, format_skip, guided_progress
+
+
+def test_roteiro_guiado_cobre_temas_em_ordem():
+    """Roteiro: problema → riscos, pergunta e exemplo em cada tema."""
+    assert [t["id"] for t in GUIDED_TOPICS] == [
+        "problema", "usuarios", "requisitos", "dados",
+        "integracoes", "restricoes", "riscos"]
+    for topic in GUIDED_TOPICS:
+        assert topic["question"].strip()
+        assert topic["example"].strip()
+
+
+def test_progresso_reflete_respostas_e_pulos():
+    """Progresso derivado do histórico: respondido, pulado, faltando."""
+    problema, usuarios, requisitos = GUIDED_TOPICS[:3]
+    messages = [
+        {"role": "system", "content": "sistema"},
+        {"role": "user", "content": format_answer(
+            problema, "a recepção anota no caderno e duplica horário")},
+        {"role": "user", "content": format_skip(usuarios)},
+        {"role": "user", "content": "conversa livre não marca tema"},
+        {"role": "assistant", "content": format_answer(
+            requisitos, "fala do assistente não conta")},
+    ]
+    progress = guided_progress(messages)
+    assert progress["answered"] == 1
+    assert progress["skipped"] == 1
+    assert progress["pending"] == 5
+    assert progress["complete"] is False
+    assert progress["next_topic"] == "requisitos"
+    assert "Requisitos funcionais" in progress["missing"]
+    assert progress["skipped_titles"] == ["Usuários"]
+    by_id = {t["id"]: t for t in progress["topics"]}
+    assert by_id["problema"]["status"] == "answered"
+    assert "caderno" in by_id["problema"]["last_answer"]
+    assert by_id["usuarios"]["status"] == "skipped"
+
+    # Responder depois do pulo volta a ser fala do usuário.
+    messages.append({"role": "user", "content": format_answer(
+        usuarios, "recepção agenda, dono vê relatório")})
+    progress = guided_progress(messages)
+    assert progress["answered"] == 2
+    assert progress["skipped"] == 0
+
+    # Todos respondidos ou pulados: roteiro completo.
+    messages = [{"role": "user", "content": format_skip(t)}
+                for t in GUIDED_TOPICS]
+    progress = guided_progress(messages)
+    assert progress["complete"] is True
+    assert progress["next_topic"] is None
+    assert progress["missing"] == []
+
+
+def _guided_client_headers(monkeypatch):
+    import routes
+    monkeypatch.setattr(routes, "X_API_KEY", "chave-de-teste")
+    return {"X-Api-Key": "chave-de-teste"}
+
+
+@patch("routes.save_project")
+@patch("routes.load_project")
+def test_responder_tema_registra_fala_rastreavel(
+        mock_load, mock_save, client, monkeypatch):
+    """Resposta vira fala marcada do usuário e progresso avança."""
+    headers = _guided_client_headers(monkeypatch)
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    response = client.post(
+        "/api/projects/projeto/interview/answer",
+        json={"topic": "requisitos",
+              "answer": "agendar horário sem conflito"},
+        headers=headers)
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["status"] == "answered"
+    assert payload["message"] == (
+        "[Entrevista guiada · Requisitos funcionais] "
+        "agendar horário sem conflito")
+    assert payload["interview"]["answered"] == 1
+    assert payload["interview"]["next_topic"] == "problema"
+    saved = mock_save.call_args[0][1]
+    assert saved["messages"][-1] == {
+        "role": "user", "content": payload["message"]}
+
+
+@patch("routes.save_project")
+@patch("routes.load_project")
+def test_pular_tema_declara_sugestao_do_arquiteto(
+        mock_load, mock_save, client, monkeypatch):
+    """Pular é permitido e declarado; tema inválido/vazio reprova."""
+    headers = _guided_client_headers(monkeypatch)
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    response = client.post(
+        "/api/projects/projeto/interview/answer",
+        json={"topic": "dados", "skipped": True}, headers=headers)
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["status"] == "skipped"
+    assert "sugestão do arquiteto" in payload["message"]
+    assert payload["interview"]["skipped_titles"] == ["Dados"]
+
+    response = client.post(
+        "/api/projects/projeto/interview/answer",
+        json={"topic": "inexistente", "answer": "x"}, headers=headers)
+    assert response.status_code == 400
+
+    response = client.post(
+        "/api/projects/projeto/interview/answer",
+        json={"topic": "riscos", "answer": "   "}, headers=headers)
+    assert response.status_code == 400
+
+
+@patch("routes.Orchestrator")
+@patch("routes.load_project")
+def test_gerar_cedo_exige_confirmacao_do_que_falta(
+        mock_load, mock_orch_cls, client, monkeypatch):
+    """Roteiro incompleto: sem confirmação não gera; com, gera."""
+    headers = _guided_client_headers(monkeypatch)
+    mock_load.return_value = {
+        "messages": [
+            {"role": "system", "content": "sistema"},
+            {"role": "user", "content": format_answer(
+                GUIDED_TOPICS[0], "agenda no caderno duplica horário")},
+        ],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    response = client.post(
+        "/api/projects/projeto/regenerate-sdd", json={}, headers=headers)
+    assert response.status_code == 400
+    payload = response.get_json()
+    assert payload["code"] == "entrevista_incompleta"
+    assert "Usuários" in payload["error"]
+    assert payload["interview"]["pending"] == 6
+    mock_orch_cls.assert_not_called()
+
+
+def test_prompt_de_geracao_cita_entrevista_guiada():
+    """Origem cita resposta guiada; tema pulado é sugestão."""
+    prompt = PromptEngine.force_generation()
+    assert "[Entrevista guiada · tema]" in prompt
+    assert "pulado" in prompt
+    assert "Entrevista guiada" in SYSTEM_PROMPT or \
+        "entrevista guiada" in SYSTEM_PROMPT
