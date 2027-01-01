@@ -122,6 +122,7 @@ function showVerdict(orch) {
   if (!orch) { box.hidden = true; return; }
   box.hidden = false;
   const ok = orch.status === "approved";
+  const isError = orch.status === "error";
   const validation = orch.validation || {};
   const issues = [...new Set([
     ...(validation.issues || []),
@@ -132,7 +133,8 @@ function showVerdict(orch) {
     `${i.section || "geral"} [${i.severity || "sem severidade"}]: ${i.issue || ""}`);
 
   $("verdict-status").replaceChildren(el("span",
-    ok ? "Aprovado" : "Precisa de revisão", ok ? "ok" : "warn"));
+    ok ? "Aprovado" : isError ? "Erro na geração" : "Precisa de revisão",
+    ok ? "ok" : "warn"));
   const heuristic = orch.heuristic_score ?? orch.score;
   const heuristicMax = orch.heuristic_max_score ?? 18;
   let cut = `Corte de aprovação: nota heurística de pelo menos ` +
@@ -145,8 +147,10 @@ function showVerdict(orch) {
   $("verdict-cut").textContent = cut;
   $("verdict-next").textContent = ok
     ? "Próximo passo: baixar o PDF ou seguir refinando na entrevista."
-    : "Próximo passo: corrija o que falta abaixo — continue a entrevista " +
-      "com essas informações ou gere de novo para rodar os ciclos de correção.";
+    : isError
+      ? "Próximo passo: tente gerar de novo; se persistir, verifique a chave e o modelo."
+      : "Próximo passo: corrija o que falta abaixo — continue a entrevista " +
+        "com essas informações ou gere de novo para rodar os ciclos de correção.";
 
   const generation = orch.generation || {};
   const warnings = [];
@@ -162,6 +166,8 @@ function showVerdict(orch) {
 
   // needs_review nunca aparece sem dizer o que falta.
   const faltas = [...issues, ...reviewIssues];
+  if (isError && !faltas.length) faltas.push(
+    orch.error || orch.warning || "A geração falhou sem detalhe do servidor.");
   if (!ok && !faltas.length) faltas.push(
     orch.warning || "A nota ficou abaixo do corte ou a validação reprovou; " +
     "veja as notas por seção abaixo.");
@@ -225,16 +231,28 @@ function showVerdict(orch) {
   $("verdict-generation").textContent = generationText;
 }
 function showSdd(sdd, orch) {
-  if (!sdd) return;
+  if (!sdd && !orch) return;
   $("result").hidden = false;
-  $("sdd").textContent = sdd;
+  $("sdd").textContent = sdd || "";
   if (orch) {
+    // Um rótulo de nota só: chat e botão geram pelo mesmo pipeline,
+    // então score/teto são comparáveis nos dois caminhos.
     const ok = orch.status === "approved";
+    const label = ok ? "aprovado"
+      : orch.status === "error" ? "erro na geração" : "precisa de revisão";
     $("score").replaceChildren(el("span",
-      `Score ${orch.score}/${orch.max_score} · ${ok ? "aprovado" : "precisa de revisão"} · ciclos: ${orch.cycles ?? 1}`,
+      orch.score == null ? label
+        : `Score ${orch.score}/${orch.max_score} · ${label} · ciclos: ${orch.cycles ?? 1}`,
       ok ? "ok" : "warn"));
     showVerdict(orch);
   }
+}
+function generationStatus(orch) {
+  if (!orch) return "";
+  if (orch.status === "approved") return "SDD aprovado.";
+  if (orch.status === "needs_review")
+    return "SDD gerado, mas precisa de revisão — veja o veredito.";
+  return "A geração do SDD falhou — veja o veredito.";
 }
 async function busy(btn, fn) {
   btn.disabled = true;
@@ -258,14 +276,14 @@ $("send").onclick = () => busy($("send"), async () => {
   const data = await api(`/api/projects/${encodeURIComponent(project)}/chat`,
     {method: "POST", body: JSON.stringify({message})});
   addMsg("assistant", data.response || "(sem resposta)");
-  status(data.is_final ? "SDD finalizado." : "");
+  status(generationStatus(data.orchestrator));
   showSdd(data.sdd_content, data.orchestrator);
 });
 $("regen").onclick = () => busy($("regen"), async () => {
   if (!project) throw new Error("crie ou abra um projeto primeiro");
   status("Gerando SDD (pode levar alguns ciclos)...");
   const data = await api(`/api/projects/${encodeURIComponent(project)}/regenerate-sdd`, {method: "POST", body: "{}"});
-  status("SDD gerado.");
+  status(generationStatus(data));
   showSdd(data.sdd_content, data);
 });
 $("pdf").onclick = () => busy($("pdf"), async () => {

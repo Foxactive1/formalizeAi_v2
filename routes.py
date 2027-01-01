@@ -12,7 +12,6 @@ from supabase_client import load_project, save_project, save_sdd, get_supabase
 from groq_client import generate_response
 from orchestrator import Orchestrator
 from scorer import Scorer
-from validator import Validator
 from cache import CACHE, _redis_client
 from rate_limit import rate_limit
 
@@ -157,7 +156,35 @@ def _verdict_fields(result: dict) -> dict:
         "review": result.get("review"),
         "generation": _public_generation(result.get("generation")),
         "warning": result.get("warning"),
+        "error": result.get("message"),
     }
+
+def _generate_sdd_for_project(project_data: dict) -> dict:
+    """Único caminho de geração de SDD de um projeto.
+
+    Botão "Gerar SDD agora" e finalização pela entrevista passam pelo
+    mesmo Orchestrator: mesmos ciclos de correção, revisão crítica,
+    detecção de truncamento, fallback declarado e teto de score.
+    """
+    regen_messages = project_data["messages"] + [{
+        "role": "user",
+        "content": PromptEngine.force_generation(),
+    }]
+    return Orchestrator(project_data["model"]).run(regen_messages)
+
+def _persist_generation(project_name, project_data, result):
+    """Salva o SDD gerado; só marca finalizado quando aprovado.
+
+    needs_review salva o documento para leitura, mas o projeto volta
+    para em_andamento: documento reprovado não é projeto finalizado.
+    """
+    if not result.get("sdd"):
+        return None
+    approved = result.get("status") == "approved"
+    sdd_path = save_sdd(project_name, result["sdd"], project_data,
+                        finalize=approved)
+    project_data["status"] = "finalizado" if approved else "em_andamento"
+    return sdd_path
 
 # ------------------------- Models -------------------------
 @api_bp.route("/models", methods=["GET"])
@@ -271,73 +298,42 @@ def chat(project_name):
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 503
 
-    is_final = "[FINALIZANDO SDD]" in assistant_response
+    # A tag é sinal interno do modelo, nunca texto para o usuário.
+    # Quando ela aparece, a geração roda pelo mesmo Orchestrator do
+    # botão "Gerar SDD agora" — o rascunho do chat é descartado e o
+    # documento final é o do pipeline completo, exibido no painel.
+    wants_final = "[FINALIZANDO SDD]" in assistant_response
     sdd_content = None
     sdd_path = None
     orch_result = None
+    is_final = False
 
-    if is_final:
-        from orchestrator import _extract_sdd
-        from validator import Validator
-        sdd_content = _extract_sdd(assistant_response) or None
-        if sdd_content:
-            from scorer import Scorer as _Scorer
-            score   = _Scorer.score(sdd_content)
-            validation = Validator.validate(sdd_content)
-            status = "approved" if (validation["valid"] and score >= QUALITY_THRESHOLD) else "needs_review"
-            # A finalização pelo chat não passa pelo Orchestrator (unificar
-            # os dois motores é outro passo): o veredito declara isso em
-            # vez de fingir revisão/fallback/truncamento que não rodaram.
-            faltas = (len(validation.get("issues") or [])
-                      + len(validation.get("grounding_issues") or []))
-            if status == "needs_review":
-                warning = (
-                    f"Não aprovado na finalização pelo chat (score "
-                    f"{score}/{Scorer.MAX_SCORE}, corte {QUALITY_THRESHOLD}, "
-                    f"{faltas} falta(s) listada(s) no veredito). Continue a "
-                    "entrevista ou use 'Gerar SDD agora' para rodar os "
-                    "ciclos de correção e a revisão crítica.")
-            else:
-                warning = (
-                    "Aprovado na finalização pelo chat, sem ciclos de "
-                    "correção nem revisão crítica. Use 'Gerar SDD agora' "
-                    "para o pipeline completo.")
-            orch_result = {
-                "response":   assistant_response,
-                "sdd":        sdd_content,
-                "score":      score,
-                "heuristic_score": score,
-                "llm_score":  None,
-                "max_score":  Scorer.MAX_SCORE,
-                "validation": validation,
-                "breakdown":  _Scorer.breakdown(sdd_content),
-                "review": {
-                    "enabled": False,
-                    "ran": False,
-                    "approved": None,
-                    "verdict": None,
-                    "issues": [],
-                    "issues_by_section": {},
-                    "degraded": False,
-                    "reason": "revisão crítica não executada: finalização "
-                              "pelo chat não passa pelo Orchestrator",
-                },
-                "generation": {
-                    "requested_model": model,
-                    "model_used": model,
-                    "fallback_used": None,
-                    "attempted_models": [model],
-                    "finish_reason": None,
-                    "truncated": None,
-                },
-                "warning":    warning,
-                "status":     status,
-                "cycles":     1,
-            }
-            project_data["status"] = "finalizado"
-            sdd_path = save_sdd(project_name, sdd_content, project_data)
+    if wants_final:
+        try:
+            orch_result = _generate_sdd_for_project(project_data)
+        except RuntimeError as e:
+            log.error(f"chat finalização falhou para '{project_name}': {e}")
+            orch_result = {"status": "error", "message": str(e),
+                           "sdd": None, "cycles": 0}
+        sdd_content = orch_result.get("sdd") or None
+        sdd_path = _persist_generation(project_name, project_data,
+                                       orch_result)
+        if orch_result.get("status") == "approved":
+            is_final = True
+            assistant_response = (
+                "SDD gerado e aprovado pelo pipeline completo "
+                f"(score {orch_result.get('score')}/"
+                f"{orch_result.get('max_score')}). "
+                "Veja o veredito e o documento abaixo.")
+        elif orch_result.get("status") == "needs_review":
+            assistant_response = (
+                "Gerei o SDD pelo pipeline completo, mas ele ainda "
+                "precisa de revisão. Veja o que falta no veredito "
+                "abaixo e continue a entrevista com essas informações.")
         else:
-            sdd_content = None
+            assistant_response = (
+                "Tentei gerar o SDD pelo pipeline completo, mas a "
+                "geração falhou. Veja o aviso abaixo e tente de novo.")
 
     messages.append({"role": "assistant", "content": assistant_response})
     save_project(project_name, project_data)
@@ -345,7 +341,10 @@ def chat(project_name):
     response_payload = {
         "project": project_name,
         "response": assistant_response,
+        # is_final só é verdade com SDD aprovado; needs_review e erro
+        # geraram tentativa (sdd_generated), não finalização.
         "is_final": is_final,
+        "sdd_generated": orch_result is not None,
         "sdd_path": sdd_path,
         "sdd_content": sdd_content,
     }
@@ -391,17 +390,8 @@ def regenerate_sdd(project_name):
     if not project_data["messages"]:
         return jsonify({"error": "Projeto sem histórico"}), 400
 
-    # Usa PromptEngine para forçar geração do SDD
-    force_prompt = PromptEngine.force_generation()
-    regen_messages = project_data["messages"] + [{
-        "role": "user",
-        "content": force_prompt
-    }]
-
-    orch = Orchestrator(project_data["model"])
-
     try:
-        result = orch.run(regen_messages)
+        result = _generate_sdd_for_project(project_data)
     except RuntimeError as e:
         log.error(f"regenerate_sdd falhou para '{project_name}': {e}")
         return jsonify({"error": str(e)}), 503
@@ -413,10 +403,8 @@ def regenerate_sdd(project_name):
             **_verdict_fields(result),
         }), 503
 
-    sdd_path = None
+    sdd_path = _persist_generation(project_name, project_data, result)
     if result.get("sdd"):
-        sdd_path = save_sdd(project_name, result["sdd"], project_data)
-        project_data["status"] = "finalizado"
         save_project(project_name, project_data)
 
     return jsonify({

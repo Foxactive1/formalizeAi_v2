@@ -1157,6 +1157,9 @@ def test_regenerate_repassa_veredito_completo(
 
     assert response.status_code == 200
     _assert_veredito_completo(response.get_json())
+    # needs_review salva o documento, mas não finaliza o projeto.
+    assert mock_save_sdd.call_args.kwargs["finalize"] is False
+    assert mock_save.call_args[0][1]["status"] == "em_andamento"
 
 
 @patch("routes.Orchestrator")
@@ -1169,34 +1172,140 @@ def test_generate_repassa_veredito_completo(mock_orch_cls, client):
     _assert_veredito_completo(response.get_json())
 
 
+def _orch_result_approved():
+    """Aprovado pelo pipeline completo: teto 28, revisão executada."""
+    result = _orch_result_needs_review()
+    result.update({
+        "status": "approved",
+        "score": Scorer.MAX_SCORE_WITH_LLM,
+        "heuristic_score": Scorer.MAX_SCORE,
+        "llm_score": 10,
+        "max_score": Scorer.MAX_SCORE_WITH_LLM,
+        "cycles": 2,
+        "review": _review_result(approved=True),
+        "warning": None,
+    })
+    result["generation"].update({
+        "model_used": "llama-3.3-70b-versatile",
+        "fallback_used": False,
+        "finish_reason": "stop",
+        "truncated": False,
+    })
+    return result
+
+
 @patch("routes.save_project")
 @patch("routes.save_sdd", return_value="projeto_SDD.md")
+@patch("routes.Orchestrator")
 @patch("routes.generate_response")
 @patch("routes.load_project")
-def test_chat_final_declara_veredito_sem_revisao(
-        mock_load, mock_generate, mock_save_sdd, mock_save, client):
-    """Finalização pelo chat: veredito presente e revisão declarada ausente."""
+def test_chat_final_passa_pelo_orchestrator_e_aprova(
+        mock_load, mock_generate, mock_orch_cls, mock_save_sdd,
+        mock_save, client):
+    """Tag no chat dispara o mesmo Orchestrator do botão gerar."""
     mock_load.return_value = {
         "messages": [{"role": "system", "content": "sistema"}],
         "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
     }
-    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_BASE
+    # Rascunho do chat: descartado, não é o documento final.
+    mock_generate.return_value = "[FINALIZANDO SDD]\nRASCUNHO DO CHAT"
+    mock_orch_cls.return_value.run.return_value = _orch_result_approved()
 
     response = client.post(
         "/api/projects/projeto/chat",
         json={"message": "pode gerar o SDD"})
 
     assert response.status_code == 200
-    orch = response.get_json()["orchestrator"]
+    payload = response.get_json()
+    # Um caminho só: Orchestrator com o prompt de geração forçada,
+    # igual ao regenerate-sdd.
+    mock_orch_cls.assert_called_once_with("llama-3.3-70b-versatile")
+    run_messages = mock_orch_cls.return_value.run.call_args[0][0]
+    assert run_messages[-1]["content"] == PromptEngine.force_generation()
+    assert any(m["content"] == "pode gerar o SDD" for m in run_messages)
+    # Tag interna e documento não vazam para a bolha do chat.
+    assert "[FINALIZANDO SDD]" not in payload["response"]
+    assert "RASCUNHO DO CHAT" not in payload["response"]
+    assert SDD_BASE not in payload["response"]
+    # Mesmo teto e mesmo veredito do botão: 28, revisão executada.
+    assert payload["is_final"] is True
+    assert payload["sdd_generated"] is True
+    assert payload["sdd_content"] == SDD_BASE
+    orch = payload["orchestrator"]
+    assert orch["status"] == "approved"
+    assert orch["max_score"] == Scorer.MAX_SCORE_WITH_LLM
+    assert orch["review"]["ran"] is True
+    assert orch["review"]["approved"] is True
+    assert orch["generation"]["truncated"] is False
+    # Aprovado finaliza o projeto; histórico guarda só o resumo.
+    assert mock_save_sdd.call_args.kwargs["finalize"] is True
+    saved = mock_save.call_args[0][1]
+    assert saved["status"] == "finalizado"
+    assert "[FINALIZANDO SDD]" not in saved["messages"][-1]["content"]
+
+
+@patch("routes.save_project")
+@patch("routes.save_sdd", return_value="projeto_SDD.md")
+@patch("routes.Orchestrator")
+@patch("routes.generate_response")
+@patch("routes.load_project")
+def test_chat_final_needs_review_nao_finaliza(
+        mock_load, mock_generate, mock_orch_cls, mock_save_sdd,
+        mock_save, client):
+    """needs_review pelo chat: documento salvo, projeto em andamento."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_BASE
+    mock_orch_cls.return_value.run.return_value = \
+        _orch_result_needs_review()
+
+    response = client.post(
+        "/api/projects/projeto/chat",
+        json={"message": "pode gerar o SDD"})
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["is_final"] is False
+    assert payload["sdd_generated"] is True
+    assert "[FINALIZANDO SDD]" not in payload["response"]
+    assert SDD_BASE not in payload["response"]
+    orch = payload["orchestrator"]
     assert orch["status"] == "needs_review"
-    assert orch["threshold"] == QUALITY_THRESHOLD
     assert orch["validation"]["issues"], "needs_review diz o que falta"
-    assert set(orch["breakdown"]["by_section"]) == set(REQUIRED_SECTIONS)
-    assert orch["review"]["ran"] is False
-    assert "não passa pelo Orchestrator" in orch["review"]["reason"]
-    assert orch["generation"]["model_used"] == "llama-3.3-70b-versatile"
-    assert orch["generation"]["truncated"] is None
-    assert "Gerar SDD agora" in orch["warning"]
+    assert orch["review"]["ran"] is True
+    assert mock_save_sdd.call_args.kwargs["finalize"] is False
+    assert mock_save.call_args[0][1]["status"] == "em_andamento"
+
+
+@patch("routes.save_project")
+@patch("routes.Orchestrator")
+@patch("routes.generate_response")
+@patch("routes.load_project")
+def test_chat_sem_tag_nao_roda_orchestrator(
+        mock_load, mock_generate, mock_orch_cls, mock_save, client):
+    """Entrevista comum não gera SDD nem chama o Orchestrator."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    mock_generate.return_value = "Quem são os usuários do sistema?"
+
+    response = client.post(
+        "/api/projects/projeto/chat",
+        json={"message": "quero uma agenda para clínicas"})
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["response"] == "Quem são os usuários do sistema?"
+    assert payload["is_final"] is False
+    assert payload["sdd_generated"] is False
+    assert "orchestrator" not in payload
+    mock_orch_cls.assert_not_called()
 
 
 def test_interface_contem_painel_do_veredito():
@@ -1214,3 +1323,9 @@ def test_interface_contem_painel_do_veredito():
                    "Próximo passo", "textContent"):
         assert trecho in html
     assert "innerHTML" not in html
+    # Um rótulo de nota só e status coerente nos dois caminhos:
+    # nada de "SDD finalizado." só porque a tag apareceu no chat.
+    assert "generationStatus" in html
+    assert "SDD aprovado." in html
+    assert "precisa de revisão — veja o veredito" in html
+    assert 'data.is_final ? "SDD finalizado."' not in html
