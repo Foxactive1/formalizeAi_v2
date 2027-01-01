@@ -1308,24 +1308,109 @@ def test_chat_sem_tag_nao_roda_orchestrator(
     mock_orch_cls.assert_not_called()
 
 
-def test_interface_contem_painel_do_veredito():
-    """A tela tem os elementos do veredito e renderiza sem innerHTML."""
-    path = os.path.join(os.path.dirname(__file__), "templates", "index.html")
+def _ler_static(*partes):
+    path = os.path.join(os.path.dirname(__file__), *partes)
     with open(path, encoding="utf-8") as fp:
-        html = fp.read()
+        return fp.read()
+
+
+def test_interface_componentes_js_e_index_enxuto():
+    """Index só monta; componentes em static/js renderizam sem innerHTML."""
+    html = _ler_static("templates", "index.html")
     for element_id in (
-            "verdict", "verdict-status", "verdict-cut", "verdict-next",
-            "verdict-warnings", "verdict-issues", "verdict-sections",
-            "verdict-grounding", "verdict-review", "verdict-generation"):
+            "project", "apikey", "create", "refresh-projects",
+            "project-list", "active-project", "chat", "chat-empty",
+            "chat-counter", "message", "send", "regen", "result",
+            "result-title", "score", "verdict", "toc", "document",
+            "copy-md", "download-md", "pdf"):
         assert f'id="{element_id}"' in html
-    for trecho in ("Corte de aprovação", "Nota por seção (piores primeiro)",
-                   "Origem dos requisitos", "Revisão crítica",
-                   "Próximo passo", "textContent"):
-        assert trecho in html
+    assert "static" in html and "js/app.js" in html
+    assert "css/app.css" in html
+    assert 'aria-live="polite"' in html
     assert "innerHTML" not in html
-    # Um rótulo de nota só e status coerente nos dois caminhos:
-    # nada de "SDD finalizado." só porque a tag apareceu no chat.
-    assert "generationStatus" in html
-    assert "SDD aprovado." in html
-    assert "precisa de revisão — veja o veredito" in html
-    assert 'data.is_final ? "SDD finalizado."' not in html
+
+    componentes = {
+        ("static", "js", "app.js"): (
+            "generationStatus", "SDD aprovado.",
+            "precisa de revisão — veja o veredito",
+            "confirm_suggestions", "localStorage"),
+        ("static", "js", "api.js"): ("AbortController", "X-Api-Key"),
+        ("static", "js", "components", "chat.js"): (
+            "Entrevista ainda não começou", "Arquiteto"),
+        ("static", "js", "components", "projects.js"): (
+            "Projeto ativo", "aria-current"),
+        ("static", "js", "components", "status.js"): (
+            "progress", "aria-live"),
+        ("static", "js", "components", "verdict.js"): (
+            "Corte de aprovação", "Nota por seção (piores primeiro)",
+            "Origem dos requisitos", "Revisão crítica", "Próximo passo",
+            "textContent"),
+        ("static", "js", "components", "document.js"): (
+            "Índice do documento", "Diagrama Mermaid", "createElement"),
+    }
+    for partes, trechos in componentes.items():
+        codigo = _ler_static(*partes)
+        for trecho in trechos:
+            assert trecho in codigo, (partes, trecho)
+        assert "innerHTML" not in codigo, partes
+
+    css = _ler_static("static", "css", "app.css")
+    assert "min-height:44px" in css
+    assert ":focus-visible" in css
+
+
+@patch("routes.save_project")
+@patch("routes.load_project")
+def test_criar_projeto_existente_avisa(mock_load, mock_save, client):
+    """Nome repetido abre o existente e declara existed, sem apagar."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "s"},
+                     {"role": "user", "content": "agenda"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+        "_source": "local",
+    }
+    response = client.post("/api/projects", json={"name": "projeto"})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["existed"] is True
+    assert payload["user_messages"] == 1
+    mock_save.assert_not_called()
+
+
+@patch("routes._load_saved_sdd", return_value="# SDD salvo")
+@patch("routes.load_project")
+def test_abrir_projeto_carrega_historico_e_sdd(mock_load, mock_sdd, client):
+    """GET do projeto devolve histórico visível e último SDD salvo."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "interno"},
+                     {"role": "user", "content": "agenda"},
+                     {"role": "assistant", "content": "quem usa?"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+        "_source": "local",
+    }
+    response = client.get("/api/projects/projeto")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["exists"] is True
+    assert payload["sdd_content"] == "# SDD salvo"
+    assert payload["user_messages"] == 1
+    assert [m["role"] for m in payload["messages"]] == ["user", "assistant"]
+
+
+@patch("routes.Orchestrator")
+@patch("routes.load_project")
+def test_gerar_sem_entrevista_exige_confirmacao(
+        mock_load, mock_orch_cls, client):
+    """Sem resposta do usuário, gerar não inventa em silêncio."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+        "status": "em_andamento",
+    }
+    response = client.post(
+        "/api/projects/projeto/regenerate-sdd", json={})
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "sem_entrevista"
+    mock_orch_cls.assert_not_called()
