@@ -1,0 +1,41 @@
+{
+  "description": "Linha de base offline: SDDs de exemplo versionados avaliados pelo runner sem rede. Regressão abaixo destes valores falha no teste/CI. Atualize só com mudança intencional e justificada no PR.",
+  "cases": {
+    "varejo-loja-online": {
+      "valid": true,
+      "score": 18,
+      "coverage": 1.0,
+      "forbidden_hits": 0
+    },
+    "clinica-agendamento": {
+      "valid": true,
+      "score": 18,
+      "coverage": 1.0,
+      "forbidden_hits": 0
+    },
+    "logistica-entregas": {
+      "valid": true,
+      "score": 18,
+      "coverage": 1.0,
+      "forbidden_hits": 0
+    },
+    "educacao-cursos": {
+      "valid": true,
+      "score": 18,
+      "coverage": 1.0,
+      "forbidden_hits": 0
+    },
+    "saas-b2b-gestao": {
+      "valid": true,
+      "score": 18,
+      "coverage": 1.0,
+      "forbidden_hits": 0
+    }
+  },
+  "aggregate": {
+    "valid_cases": 5,
+    "mean_score": 18.0,
+    "mean_coverage": 1.0,
+    "forbidden_hits": 0
+  }
+}

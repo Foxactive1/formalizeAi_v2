@@ -191,6 +191,37 @@ A suite cobre: Validator, Scorer (com bônus), Orchestrator (mock de ciclos), e 
 
 ---
 
+## 📏 Avaliação com gabarito (evals/)
+
+Cinco entrevistas fictícias (varejo, clínica, logística, educação e SaaS B2B)
+com gabarito do que o SDD deve conter — RFs com origem, entidades, endpoints,
+riscos e o que **não** pode inventar — em `evals/cases.json`, com SDDs de
+exemplo versionados em `evals/examples/`. O runner é determinístico e usa o
+validador/scorer/grounding existentes + cobertura do gabarito:
+
+```bash
+# Offline, sem rede e sem chave (é o modo da CI):
+python evals/eval_runner.py --offline --check-baseline
+
+# Relatório em JSON, ou um caso só:
+python evals/eval_runner.py --offline --json
+python evals/eval_runner.py --offline --case clinica-agendamento
+
+# Ao vivo: gera o SDD de cada entrevista com o Orchestrator real.
+# Exige GROQ_API_KEY no ambiente e fica fora da CI:
+python evals/eval_runner.py --live
+```
+
+Como ler o relatório: por caso, válido/inválido, score, cobertura do
+gabarito (RF/entidade/endpoint/risco presentes), grounding (RFs do usuário vs
+sugeridos), pior seção e, quando houver, o que faltou e o que foi inventado
+contra o gabarito. A linha de base registrada em `evals/baseline.json` é o
+piso dos exemplos versionados: regressão abaixo dela faz o comando sair com
+erro e o teste `test_evals.py` falhar. Atualize a base só com mudança
+intencional e justificada.
+
+---
+
 ## 🏗️ Arquitetura de Qualidade do SDD
 
 O **Scorer** avalia o documento gerado em dois eixos:
