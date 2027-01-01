@@ -22,18 +22,65 @@ class PromptEngine:
         )
 
     @staticmethod
-    def fix_prompt(validation: dict, score: int, max_score: int) -> str:
+    def fix_prompt(validation: dict, score: int, max_score: int,
+                   section_scores: dict = None) -> str:
         """Prompt de correção para o ciclo de orquestração.
 
-        Lista os headers exatos faltantes (os mesmos de REQUIRED_SECTIONS,
-        como o Validator os devolve), para o ciclo corrigir conteúdo em vez
-        de gastar regeneração adivinhando o formato cobrado.
+        Lista os headers exatos faltantes, as faltas estruturais, as
+        divergências de consistência cruzada e as seções mais fracas
+        (menor nota primeiro), para o ciclo corrigir conteúdo priorizado
+        em vez de gastar regeneração adivinhando o formato cobrado.
         """
         missing = validation.get("missing") or []
+        structural = validation.get("structural") or {}
         structural_issues = [
-            issue for issue in (validation.get("issues") or [])
-            if not issue.endswith(": seção ausente")
+            f"{header}: {issue}"
+            for header in REQUIRED_SECTIONS
+            for issue in (structural.get(header) or {}).get("issues") or []
+            if issue != "seção ausente"
         ]
+        if not structural_issues and not structural:
+            # Validação antiga/sem detalhe: cai para a lista plana.
+            structural_issues = [
+                issue for issue in (validation.get("issues") or [])
+                if not issue.endswith(": seção ausente")
+            ]
+        consistency_issues = validation.get("consistency_issues") or []
+
+        if section_scores is None:
+            consistency = validation.get("consistency") or {}
+            section_scores = {}
+            for header in REQUIRED_SECTIONS:
+                faltas = len((structural.get(header) or {}).get("issues") or []) \
+                    + len(consistency.get(header) or [])
+                section_scores[header] = {
+                    "score": max(0, 10 - 2 * faltas), "max": 10}
+        ordem = {h: i for i, h in enumerate(REQUIRED_SECTIONS)}
+        piores = sorted(
+            (h for h in REQUIRED_SECTIONS
+             if section_scores.get(h, {}).get("score", 10)
+             < section_scores.get(h, {}).get("max", 10)),
+            key=lambda h: (section_scores[h]["score"], ordem[h]),
+        )[:5]
+        if piores:
+            piores_block = (
+                "\nSeções mais fracas (prioridade de correção, menor nota primeiro):\n"
+                + "\n".join(
+                    f"  - {h}: {section_scores[h]['score']}/"
+                    f"{section_scores[h].get('max', 10)}" for h in piores)
+                + "\n"
+            )
+        else:
+            piores_block = ""
+        if consistency_issues:
+            consistency_block = (
+                "\nDivergências de consistência cruzada (corrija citando o "
+                "identificador na seção indicada):\n"
+                + "\n".join(f"  - {issue}" for issue in consistency_issues)
+                + "\n"
+            )
+        else:
+            consistency_block = ""
         if structural_issues:
             structural_block = (
                 "\nFaltas estruturais por seção (corrija cada uma na seção indicada):\n"
@@ -54,12 +101,14 @@ class PromptEngine:
         return (
             f"O SDD gerado não atingiu o padrão mínimo.\n\n"
             f"Score atual: {score}/{max_score}.\n"
-            f"{missing_block}\n{structural_block}\n"
+            f"{missing_block}\n{piores_block}{consistency_block}{structural_block}\n"
             "**INSTRUÇÕES CRÍTICAS DE CORREÇÃO:**\n"
             "1. Regenere o documento com EXATAMENTE estes 15 headers, nesta ordem, "
             f"sem renomear, juntar ou criar seções numeradas extras:\n{all_headers}\n"
             "2. Preencha TODAS as seções obrigatórias com o conteúdo mínimo de cada uma.\n"
-            "3. **SUBSTITUA QUALQUER DESCRIÇÃO DE ARQUITETURA POR CÓDIGO MERMAID VÁLIDO.**\n"
-            "4. Inclua exemplos de código de API (JSON) reais.\n\n"
+            "3. Cite cada RF pelo ID em Testes e no Roadmap, cada entidade do "
+            "Modelo de Dados nas APIs e cada endpoint em Testes.\n"
+            "4. **SUBSTITUA QUALQUER DESCRIÇÃO DE ARQUITETURA POR CÓDIGO MERMAID VÁLIDO.**\n"
+            "5. Inclua exemplos de código de API (JSON) reais.\n\n"
             "Regenere o SDD completo agora."
         )

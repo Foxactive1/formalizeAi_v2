@@ -11,6 +11,9 @@
 import logging
 import re
 
+from config import REQUIRED_SECTIONS
+from validator import Validator
+
 log = logging.getLogger("formalizeai")
 
 
@@ -94,6 +97,40 @@ class Scorer:
         section_score = sum(pts for term, pts in Scorer._SECTION_CRITERIA if term in sdd)
         depth_score = sum(pts for term, pts in Scorer._DEPTH_CRITERIA if term in sdd)
         return section_score + depth_score
+
+    # Nota por seção: 0-10 a partir da validação estrutural + consistência
+    # cruzada. Cada falta (estrutural ou divergência) derruba 2 pontos da
+    # seção envolvida; seção ausente vale 0.
+    SECTION_MAX = 10
+    # Penalidade cruzada no total heurístico: -1 por divergência, teto -6.
+    # Teto (18) e threshold de aprovação não mudam.
+    _CONSISTENCY_PENALTY_CAP = 6
+
+    @staticmethod
+    def section_scores(sdd: str) -> dict:
+        """header -> {score, max, issues} para as 15 seções, na ordem."""
+        validation = Validator.validate(sdd or "")
+        scores = {}
+        for header in REQUIRED_SECTIONS:
+            structural = validation["structural"][header]["issues"]
+            cross = validation["consistency"][header]
+            issues = structural + cross
+            if structural == ["seção ausente"]:
+                score = 0
+            else:
+                score = max(0, Scorer.SECTION_MAX - 2 * len(issues))
+            scores[header] = {
+                "score": score,
+                "max": Scorer.SECTION_MAX,
+                "issues": issues,
+            }
+        return scores
+
+    @staticmethod
+    def _consistency_penalty(sdd: str) -> tuple:
+        """(penalidade, divergências legíveis) da consistência cruzada."""
+        issues = Validator.validate(sdd or "")["consistency_issues"]
+        return min(len(issues), Scorer._CONSISTENCY_PENALTY_CAP), issues
 
     @staticmethod
     def _extract_section(sdd: str, header: str) -> str:
@@ -234,8 +271,9 @@ class Scorer:
 
         base = Scorer._base_score(sdd)
         bonus, _hits = Scorer._bonus(sdd)
+        penalty, _cross = Scorer._consistency_penalty(sdd)
 
-        heuristic = min(base + bonus, Scorer.MAX_SCORE)
+        heuristic = max(0, min(base + bonus, Scorer.MAX_SCORE) - penalty)
 
         if not use_llm:
             return heuristic
@@ -261,6 +299,9 @@ class Scorer:
                 "section_score": 0,
                 "depth_score": 0,
                 "bonus": 0,
+                "consistency_penalty": 0,
+                "consistency_issues": [],
+                "by_section": Scorer.section_scores(""),
                 "llm_score": 0,
                 "total": 0,
                 "max": Scorer.MAX_SCORE,
@@ -293,7 +334,9 @@ class Scorer:
                 details.append({"criterion": criterion, "type": "bonus",
                                 "points": points, "hit": True})
 
-        heuristic = min(section_score + depth_score + bonus, Scorer.MAX_SCORE)
+        penalty, cross_issues = Scorer._consistency_penalty(sdd)
+        heuristic = max(
+            0, min(section_score + depth_score + bonus, Scorer.MAX_SCORE) - penalty)
 
         llm_result = {"by_section": {}, "llm_total": 0, "llm_max": 0}
         if use_llm:
@@ -316,6 +359,9 @@ class Scorer:
             "section_score": section_score,
             "depth_score": depth_score,
             "bonus": bonus,
+            "consistency_penalty": penalty,
+            "consistency_issues": cross_issues,
+            "by_section": Scorer.section_scores(sdd),
             "llm_score": llm_result["llm_total"],
             "total": total,
             "max": Scorer.MAX_SCORE_WITH_LLM if use_llm else Scorer.MAX_SCORE,

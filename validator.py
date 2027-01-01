@@ -4,8 +4,9 @@
 # promete conteúdo mínimo por seção; este validador cobra esse mínimo de
 # forma determinística: tabela de RF com critério de aceitação, diagramas
 # Mermaid do tipo certo na seção certa, ADR com os três campos etc.
-# "valid" só é True sem header faltando E sem falta estrutural — documento
-# raso com os 15 headers não aprova mais.
+# "valid" só é True sem header faltando, sem falta estrutural E sem
+# divergência de consistência cruzada entre seções — documento raso ou
+# incoerente (RF sem teste, entidade sem API) não aprova mais.
 import re
 import unicodedata
 
@@ -160,13 +161,139 @@ def _check(body: str, header: str) -> list:
     return issues
 
 
+# ---------------------------------------------------------------------------
+# Consistência cruzada determinística entre seções (sem NLP pesado):
+# identificadores citados numa seção precisam aparecer onde o contrato manda.
+# Só cobra o que existe: documento sem RF/entidade/endpoint não ganha falta
+# cruzada (a falta estrutural já cobre a ausência).
+# ---------------------------------------------------------------------------
+
+_RF_RE = re.compile(r"\bRF[- ]?(\d{1,3})\b", re.IGNORECASE)
+_ENDPOINT_RE = re.compile(r"/v\d+(?:/[\w\-{}]+)+")
+
+# Léxico fechado de tecnologias para conferir Stack/Arquitetura/Deploy/ADR.
+_TECHS = [
+    "python", "flask", "fastapi", "django", "react", "angular", "vue",
+    "node", "typescript", "javascript", "postgresql", "mysql", "mariadb",
+    "sqlite", "mongodb", "redis", "docker", "kubernetes", "rabbitmq",
+    "kafka", "nginx", "aws", "azure", "gcp", "firebase", "supabase",
+    "graphql", "celery",
+]
+
+
+def _rf_ids(body: str) -> list:
+    """IDs de RF normalizados (RF01, RF02, ...) na ordem em que aparecem."""
+    ids = []
+    for num in _RF_RE.findall(body or ""):
+        rf = f"RF{int(num):02d}"
+        if rf not in ids:
+            ids.append(rf)
+    return ids
+
+
+def _stem(word: str) -> str:
+    """Radical simples p/ casar clinicas/clinica, agendamentos/agendamento."""
+    w = _norm(word).strip("`_ ")
+    return w[:-1] if len(w) > 3 and w.endswith("s") else w
+
+
+def _entities(body: str) -> list:
+    """Entidades do erDiagram + tabelas do dicionário de dados."""
+    entities = []
+    for block in _mermaid_blocks(body or ""):
+        for name in re.findall(r"(?m)^\s*([A-Za-z_][\w]*)\s*(?:\|\||\}o|\|\{)", block):
+            if _stem(name) not in [_stem(e) for e in entities]:
+                entities.append(name)
+    if "tabela" in _table_header(body or ""):
+        for row in _table_rows(body or ""):
+            cells = [c.strip() for c in row.strip("|").split("|")]
+            if cells and cells[0] and _stem(cells[0]) not in [_stem(e) for e in entities]:
+                entities.append(cells[0])
+    return entities
+
+
+def _techs(body: str) -> list:
+    text = _norm(body or "")
+    return [t for t in _TECHS if re.search(rf"\b{re.escape(t)}\b", text)]
+
+
+def cross_section_issues(sdd: str) -> dict:
+    """header -> divergências de consistência atribuídas àquela seção.
+
+    A falta cai na seção onde a citação deveria estar: RF sem teste derruba
+    Testes, entidade sem API derruba APIs, tecnologia da Arquitetura ausente
+    no Deploy derruba Deploy, ADR com tecnologia fora da stack derruba ADRs.
+    """
+    bodies = split_sections(sdd or "")
+    issues = {h: [] for h in REQUIRED_SECTIONS}
+
+    def body(header):
+        return bodies.get(header, "")
+
+    # RFs citados em Testes (cada um) e no Roadmap (cobertura declarada).
+    rf_ids = _rf_ids(body("## 4. Requisitos Funcionais"))
+    testes_ids = _rf_ids(body("## 13. Testes"))
+    for rf in rf_ids:
+        if rf not in testes_ids:
+            issues["## 13. Testes"].append(
+                f"{rf} sem cobertura citada em Testes (cite o ID no caso de teste)")
+    if rf_ids:
+        roadmap_ids = _rf_ids(body("## 15. Roadmap"))
+        faltando = [rf for rf in rf_ids if rf not in roadmap_ids]
+        if faltando:
+            issues["## 15. Roadmap"].append(
+                "RFs não citados no Roadmap: " + ", ".join(faltando))
+
+    # Entidades do Modelo de Dados aparecem nas APIs.
+    apis_norm = _norm(body("## 8. APIs"))
+    for entity in _entities(body("## 7. Modelo de Dados")):
+        if _stem(entity) not in apis_norm:
+            issues["## 8. APIs"].append(
+                f"entidade '{entity}' do Modelo de Dados não aparece nas APIs")
+
+    # Endpoints citados em Testes (cada um) e protegidos em Segurança.
+    endpoints = []
+    for ep in _ENDPOINT_RE.findall(body("## 8. APIs")):
+        if ep not in endpoints:
+            endpoints.append(ep)
+    testes = body("## 13. Testes")
+    for ep in endpoints:
+        if ep not in testes:
+            issues["## 13. Testes"].append(
+                f"endpoint {ep} sem teste citado em Testes")
+    if endpoints:
+        seguranca = body("## 9. Segurança")
+        if not any(ep in seguranca for ep in endpoints) \
+                and "endpoint" not in _norm(seguranca):
+            issues["## 9. Segurança"].append(
+                "endpoints das APIs não citados em Segurança "
+                "(quais exigem autenticação/autorização)")
+
+    # Tecnologias da Arquitetura aparecem no Deploy; ADRs coerentes com a stack.
+    arq_techs = _techs(body("## 6. Arquitetura"))
+    deploy_techs = _techs(body("## 11. Deploy"))
+    faltando = [t for t in arq_techs if t not in deploy_techs]
+    if faltando:
+        issues["## 11. Deploy"].append(
+            "tecnologias da Arquitetura ausentes no Deploy: "
+            + ", ".join(faltando))
+    stack = set(arq_techs) | set(deploy_techs)
+    fora = [t for t in _techs(body("## 12. ADRs")) if t not in stack]
+    if fora:
+        issues["## 12. ADRs"].append(
+            "ADR cita tecnologia fora da stack (Arquitetura/Deploy): "
+            + ", ".join(fora))
+    return issues
+
+
 class Validator:
     @staticmethod
     def validate(sdd: str) -> dict:
-        """valid = 15 headers presentes E estrutura mínima por seção.
+        """valid = headers + estrutura mínima + consistência cruzada.
 
-        Retorna também o detalhe legível: structural[header] = {ok, issues}
-        e issues = lista plana "header: falta" para prompt/log.
+        Retorna também o detalhe legível: structural[header] = {ok, issues},
+        consistency[header] = [divergências] e issues = lista plana
+        "header: falta" (estrutural + cruzada) para prompt/log.
         """
         if not sdd:
             structural = {
@@ -177,6 +304,9 @@ class Validator:
                 "missing": list(REQUIRED_SECTIONS),
                 "structural": structural,
                 "structural_ok": False,
+                "consistency": {h: [] for h in REQUIRED_SECTIONS},
+                "consistency_ok": True,
+                "consistency_issues": [],
                 "issues": [f"{h}: seção ausente" for h in REQUIRED_SECTIONS],
             }
         sdd_lower = sdd.lower()
@@ -195,10 +325,19 @@ class Validator:
             structural[header] = {"ok": not sec_issues, "issues": sec_issues}
             issues.extend(f"{header}: {issue}" for issue in sec_issues)
         structural_ok = not issues
+        consistency = cross_section_issues(sdd)
+        consistency_issues = [
+            f"{header}: {issue}"
+            for header in REQUIRED_SECTIONS
+            for issue in consistency[header]
+        ]
         return {
-            "valid": not missing and structural_ok,
+            "valid": not missing and structural_ok and not consistency_issues,
             "missing": missing,
             "structural": structural,
             "structural_ok": structural_ok,
-            "issues": issues,
+            "consistency": consistency,
+            "consistency_ok": not consistency_issues,
+            "consistency_issues": consistency_issues,
+            "issues": issues + consistency_issues,
         }
