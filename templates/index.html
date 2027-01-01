@@ -4,296 +4,57 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FormalizeAI — entrevista e SDD</title>
-<style>
-  :root{color-scheme:light dark;--bg:#0f172a;--card:#1e293b;--fg:#e2e8f0;--mut:#94a3b8;--acc:#38bdf8;--ok:#4ade80;--warn:#fbbf24}
-  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
-  main{max-width:900px;margin:0 auto;padding:16px}
-  h1{font-size:1.4rem;margin:8px 0 4px} p.sub{color:var(--mut);margin:0 0 16px}
-  section{background:var(--card);border-radius:12px;padding:16px;margin-bottom:16px}
-  label{display:block;font-size:.85rem;color:var(--mut);margin:10px 0 4px}
-  input,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:var(--fg);font:inherit}
-  textarea{min-height:90px;resize:vertical}
-  button{background:var(--acc);color:#082f49;border:0;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer;margin:10px 8px 0 0}
-  button.secondary{background:#334155;color:var(--fg)} button:disabled{opacity:.5;cursor:wait}
-  #chat{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto;margin-top:12px}
-  .msg{padding:10px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
-  .user{align-self:flex-end;background:#0369a1} .assistant{align-self:flex-start;background:#0b1220}
-  #status{color:var(--mut);min-height:1.2em;margin-top:8px}
-  #score{font-weight:700} .ok{color:var(--ok)} .warn{color:var(--warn)}
-  #verdict{border:1px solid #334155;border-radius:10px;padding:12px;margin:12px 0;background:#0b1220}
-  #verdict h3{margin:14px 0 6px;font-size:1rem} #verdict h3:first-child{margin-top:0}
-  #verdict p{margin:6px 0} #verdict ul{margin:6px 0;padding-left:20px}
-  #verdict li{margin:4px 0;word-break:break-word}
-  .section-score{display:flex;justify-content:space-between;gap:12px}
-  .section-score .pts{font-weight:700;white-space:nowrap}
-  .muted{color:var(--mut)} .next-step{font-weight:600}
-  pre#sdd{white-space:pre-wrap;word-break:break-word;background:#0b1220;border-radius:8px;padding:14px;overflow:auto;max-height:600px}
-  @media (max-width:600px){button{width:100%;margin-right:0}}
-</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
 </head>
 <body>
 <main>
   <h1>FormalizeAI</h1>
-  <p class="sub">Entrevista de arquitetura que gera um Software Design Document (SDD) validado, com score de qualidade.</p>
+  <p class="sub">Entrevista de arquitetura que gera um Software Design Document (SDD) validado, com veredito completo de qualidade.</p>
 
   <section aria-label="Projeto">
+    <h2>Projeto</h2>
     <label for="project">Nome do projeto</label>
     <input id="project" placeholder="ex.: meu-projeto" autocomplete="off">
-    <label for="apikey">X-Api-Key (só se o servidor exigir; fica apenas nesta sessão do navegador)</label>
-    <input id="apikey" type="password" autocomplete="off" placeholder="opcional">
-    <button id="create">Criar / abrir projeto</button>
-    <div id="status" role="status"></div>
+    <label for="apikey">X-Api-Key (exigida pelo servidor; fica apenas nesta sessão do navegador)</label>
+    <input id="apikey" type="password" autocomplete="off" placeholder="chave de acesso">
+    <div class="row">
+      <button id="create" type="button">Criar / abrir projeto</button>
+      <button id="refresh-projects" type="button" class="secondary">Atualizar lista</button>
+    </div>
+    <div id="active-project" class="active-project" hidden></div>
+    <div id="project-status"></div>
+    <h3>Seus projetos</h3>
+    <ul id="project-list" class="project-list"></ul>
   </section>
 
   <section aria-label="Entrevista">
     <h2>Entrevista</h2>
-    <div id="chat"></div>
-    <label for="message">Sua resposta</label>
+    <div id="chat-empty" class="empty"></div>
+    <div id="chat" role="log" aria-live="polite" aria-label="Histórico da entrevista"></div>
+    <p id="chat-counter" class="muted"></p>
+    <label for="message">Sua resposta (Enter envia, Shift+Enter quebra linha)</label>
     <textarea id="message" placeholder="Descreva o produto, usuários, requisitos... Peça para gerar o SDD quando tiver informações suficientes."></textarea>
-    <button id="send">Enviar</button>
-    <button id="regen" class="secondary">Gerar SDD agora</button>
+    <div class="row">
+      <button id="send" type="button">Enviar</button>
+      <button id="regen" type="button" class="secondary">Gerar SDD agora</button>
+    </div>
+    <div id="chat-status"></div>
   </section>
 
   <section aria-label="Resultado" id="result" hidden>
-    <h2>SDD gerado</h2>
-    <p id="score"></p>
-    <div id="verdict" aria-label="Veredito de qualidade" hidden>
-      <h3>Veredito</h3>
-      <p id="verdict-status"></p>
-      <p id="verdict-cut" class="muted"></p>
-      <p id="verdict-next" class="next-step"></p>
-      <div id="verdict-warnings"></div>
-      <h3>O que falta</h3>
-      <div id="verdict-issues"></div>
-      <h3>Nota por seção (piores primeiro)</h3>
-      <div id="verdict-sections"></div>
-      <h3>Origem dos requisitos</h3>
-      <p id="verdict-grounding"></p>
-      <h3>Revisão crítica</h3>
-      <div id="verdict-review"></div>
-      <h3>Geração</h3>
-      <p id="verdict-generation"></p>
+    <h2 id="result-title" tabindex="-1">SDD gerado</h2>
+    <p id="score" aria-live="polite"></p>
+    <div id="verdict" aria-label="Veredito de qualidade" hidden></div>
+    <div class="doc-tools">
+      <button id="copy-md" type="button" class="secondary">Copiar Markdown</button>
+      <button id="download-md" type="button" class="secondary">Baixar .md</button>
+      <button id="pdf" type="button" class="secondary">Baixar PDF</button>
     </div>
-    <pre id="sdd"></pre>
-    <button id="pdf" class="secondary">Baixar PDF</button>
+    <div id="result-status"></div>
+    <nav id="toc" class="toc" aria-label="Índice do documento" hidden></nav>
+    <article id="document" aria-label="Documento SDD renderizado"></article>
   </section>
 </main>
-<script>
-"use strict";
-const $ = id => document.getElementById(id);
-const status = t => { $("status").textContent = t; };
-let project = "";
-
-function headers() {
-  const h = {"Content-Type": "application/json"};
-  const key = $("apikey").value.trim();
-  if (key) h["X-Api-Key"] = key;
-  return h;
-}
-async function api(path, options = {}) {
-  const r = await fetch(path, {...options, headers: {...headers(), ...(options.headers || {})}});
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
-  return data;
-}
-function addMsg(role, text) {
-  const div = document.createElement("div");
-  div.className = "msg " + role;
-  div.textContent = text;              // textContent: sem injeção de HTML
-  $("chat").appendChild(div);
-  $("chat").scrollTop = $("chat").scrollHeight;
-}
-function el(tag, text, className) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.textContent = text;              // textContent: sem injeção de HTML
-  return node;
-}
-function listInto(id, items, emptyText) {
-  const box = $(id);
-  box.replaceChildren();
-  if (!items.length) { box.appendChild(el("p", emptyText, "muted")); return; }
-  const ul = document.createElement("ul");
-  items.forEach(item => ul.appendChild(el("li", item)));
-  box.appendChild(ul);
-}
-function showVerdict(orch) {
-  const box = $("verdict");
-  if (!orch) { box.hidden = true; return; }
-  box.hidden = false;
-  const ok = orch.status === "approved";
-  const isError = orch.status === "error";
-  const validation = orch.validation || {};
-  const issues = [...new Set([
-    ...(validation.issues || []),
-    ...(validation.grounding_issues || []),
-  ])];
-  const review = orch.review || {};
-  const reviewIssues = (review.issues || []).map(i =>
-    `${i.section || "geral"} [${i.severity || "sem severidade"}]: ${i.issue || ""}`);
-
-  $("verdict-status").replaceChildren(el("span",
-    ok ? "Aprovado" : isError ? "Erro na geração" : "Precisa de revisão",
-    ok ? "ok" : "warn"));
-  const heuristic = orch.heuristic_score ?? orch.score;
-  const heuristicMax = orch.heuristic_max_score ?? 18;
-  let cut = `Corte de aprovação: nota heurística de pelo menos ` +
-    `${orch.threshold ?? 12}/${heuristicMax} (a sua: ${heuristic}/${heuristicMax}) ` +
-    `e validação completa sem faltas.`;
-  if (orch.llm_score != null && orch.max_score > heuristicMax) {
-    cut += ` O total ${orch.score}/${orch.max_score} inclui ` +
-      `+${orch.llm_score} da avaliação por modelo, que não decide a aprovação.`;
-  }
-  $("verdict-cut").textContent = cut;
-  $("verdict-next").textContent = ok
-    ? "Próximo passo: baixar o PDF ou seguir refinando na entrevista."
-    : isError
-      ? "Próximo passo: tente gerar de novo; se persistir, verifique a chave e o modelo."
-      : "Próximo passo: corrija o que falta abaixo — continue a entrevista " +
-        "com essas informações ou gere de novo para rodar os ciclos de correção.";
-
-  const generation = orch.generation || {};
-  const warnings = [];
-  if (orch.warning) warnings.push(orch.warning);
-  if (generation.truncated) warnings.push(
-    "Geração truncada: o documento foi cortado e não foi aceito como completo.");
-  if (generation.fallback_used) warnings.push(
-    `Fallback de modelo: solicitado ${generation.requested_model}, ` +
-    `gerado por ${generation.model_used}.`);
-  if (review.degraded) warnings.push(
-    "Revisão crítica degradada: " + (review.reason || "revisor indisponível") + ".");
-  listInto("verdict-warnings", [...new Set(warnings)], "Sem avisos.");
-
-  // needs_review nunca aparece sem dizer o que falta.
-  const faltas = [...issues, ...reviewIssues];
-  if (isError && !faltas.length) faltas.push(
-    orch.error || orch.warning || "A geração falhou sem detalhe do servidor.");
-  if (!ok && !faltas.length) faltas.push(
-    orch.warning || "A nota ficou abaixo do corte ou a validação reprovou; " +
-    "veja as notas por seção abaixo.");
-  listInto("verdict-issues", faltas,
-    "Nada faltando: estrutura, consistência e origem aprovadas.");
-
-  const sectionsBox = $("verdict-sections");
-  sectionsBox.replaceChildren();
-  const bySection = (orch.breakdown || {}).by_section || {};
-  const entries = Object.entries(bySection)
-    .sort((a, b) => (a[1].score ?? 0) - (b[1].score ?? 0));
-  if (!entries.length) {
-    sectionsBox.appendChild(el("p", "Sem notas por seção nesta resposta.", "muted"));
-  }
-  const ul = document.createElement("ul");
-  entries.forEach(([header, data]) => {
-    const li = document.createElement("li");
-    const row = el("div", "", "section-score");
-    row.appendChild(el("span", header.replace(/^##\s*/, "")));
-    row.appendChild(el("span", `${data.score}/${data.max}`, "pts"));
-    li.appendChild(row);
-    (data.issues || []).forEach(issue =>
-      li.appendChild(el("div", "— " + issue, "muted")));
-    ul.appendChild(li);
-  });
-  sectionsBox.appendChild(ul);
-
-  const grounding = validation.grounding || {};
-  let groundingText = grounding.total
-    ? `${grounding.from_user} de ${grounding.total} requisitos vieram das ` +
-      `suas falas; ${grounding.suggested} são sugestões do arquiteto.`
-    : "Nenhum requisito com origem declarada foi encontrado.";
-  if ((grounding.missing || []).length) {
-    groundingText += ` Sem origem: ${grounding.missing.join(", ")}.`;
-  }
-  $("verdict-grounding").textContent = groundingText;
-
-  const reviewBox = $("verdict-review");
-  reviewBox.replaceChildren();
-  if (review.ran && review.approved) {
-    reviewBox.appendChild(el("p", "Aprovado pela revisão crítica.", "ok"));
-  } else if (review.ran) {
-    reviewBox.appendChild(el("p",
-      `Reprovado pela revisão crítica (${reviewIssues.length} observação(ões)):`, "warn"));
-    const list = document.createElement("ul");
-    reviewIssues.forEach(item => list.appendChild(el("li", item)));
-    reviewBox.appendChild(list);
-  } else {
-    reviewBox.appendChild(el("p",
-      "Não executada" + (review.reason ? ": " + review.reason : "") + ".", "warn"));
-  }
-
-  let generationText = generation.model_used
-    ? `Modelo usado: ${generation.model_used}.`
-    : "Modelo usado não informado.";
-  if (generation.fallback_used) {
-    generationText += ` Solicitado: ${generation.requested_model}.`;
-  }
-  if (generation.truncated) generationText += " Documento truncado.";
-  else if (generation.truncated === false) generationText += " Sem truncamento.";
-  $("verdict-generation").textContent = generationText;
-}
-function showSdd(sdd, orch) {
-  if (!sdd && !orch) return;
-  $("result").hidden = false;
-  $("sdd").textContent = sdd || "";
-  if (orch) {
-    // Um rótulo de nota só: chat e botão geram pelo mesmo pipeline,
-    // então score/teto são comparáveis nos dois caminhos.
-    const ok = orch.status === "approved";
-    const label = ok ? "aprovado"
-      : orch.status === "error" ? "erro na geração" : "precisa de revisão";
-    $("score").replaceChildren(el("span",
-      orch.score == null ? label
-        : `Score ${orch.score}/${orch.max_score} · ${label} · ciclos: ${orch.cycles ?? 1}`,
-      ok ? "ok" : "warn"));
-    showVerdict(orch);
-  }
-}
-function generationStatus(orch) {
-  if (!orch) return "";
-  if (orch.status === "approved") return "SDD aprovado.";
-  if (orch.status === "needs_review")
-    return "SDD gerado, mas precisa de revisão — veja o veredito.";
-  return "A geração do SDD falhou — veja o veredito.";
-}
-async function busy(btn, fn) {
-  btn.disabled = true;
-  try { await fn(); } catch (e) { status("Erro: " + e.message); }
-  finally { btn.disabled = false; }
-}
-$("create").onclick = () => busy($("create"), async () => {
-  const name = $("project").value.trim();
-  const data = await api("/api/projects", {method: "POST", body: JSON.stringify(name ? {name} : {})});
-  project = data.project;
-  $("project").value = project;
-  status(`Projeto "${project}" pronto (modelo ${data.model}). Conte sobre o produto na entrevista abaixo.`);
-});
-$("send").onclick = () => busy($("send"), async () => {
-  if (!project) throw new Error("crie ou abra um projeto primeiro");
-  const message = $("message").value.trim();
-  if (!message) return;
-  addMsg("user", message);
-  $("message").value = "";
-  status("Pensando...");
-  const data = await api(`/api/projects/${encodeURIComponent(project)}/chat`,
-    {method: "POST", body: JSON.stringify({message})});
-  addMsg("assistant", data.response || "(sem resposta)");
-  status(generationStatus(data.orchestrator));
-  showSdd(data.sdd_content, data.orchestrator);
-});
-$("regen").onclick = () => busy($("regen"), async () => {
-  if (!project) throw new Error("crie ou abra um projeto primeiro");
-  status("Gerando SDD (pode levar alguns ciclos)...");
-  const data = await api(`/api/projects/${encodeURIComponent(project)}/regenerate-sdd`, {method: "POST", body: "{}"});
-  status(generationStatus(data));
-  showSdd(data.sdd_content, data);
-});
-$("pdf").onclick = () => busy($("pdf"), async () => {
-  const r = await fetch(`/api/projects/${encodeURIComponent(project)}/sdd/pdf`, {headers: headers()});
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  const url = URL.createObjectURL(await r.blob());
-  const a = document.createElement("a");
-  a.href = url; a.download = project + "_SDD.pdf"; a.click();
-  URL.revokeObjectURL(url);
-});
-</script>
+<script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

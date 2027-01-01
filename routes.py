@@ -227,6 +227,33 @@ def _persist_generation(project_name, project_data, result):
     project_data["status"] = "finalizado" if approved else "em_andamento"
     return sdd_path
 
+def _user_message_count(project_data):
+    return sum(1 for m in project_data.get("messages", [])
+               if m.get("role") == "user")
+
+def _load_saved_sdd(project_name, project_data):
+    """SDD salvo do projeto (Supabase ou arquivo local), ou None."""
+    if project_data.get("id"):
+        sb = get_supabase()
+        if sb:
+            try:
+                result = (
+                    sb.table("sdds").select("content")
+                    .eq("project_id", project_data["id"])
+                    .order("version", desc=True).limit(1).execute()
+                )
+                if result.data:
+                    return result.data[0]["content"]
+            except Exception as e:
+                log.warning(f"Erro ao buscar SDD do Supabase: {e}")
+    md_file = PROJECTS_DIR / f"{project_name}_SDD.md"
+    if md_file.exists():
+        try:
+            return md_file.read_text(encoding="utf-8")
+        except Exception as e:
+            log.error(f"Erro ao ler arquivo local {md_file}: {e}")
+    return None
+
 # ------------------------- Models -------------------------
 @api_bp.route("/models", methods=["GET"])
 def list_models():
@@ -274,11 +301,21 @@ def create_project():
     if model not in AVAILABLE_MODELS:
         return jsonify({"error": f"Modelo inválido. Escolha: {AVAILABLE_MODELS}"}), 400
     project_data = load_project(project_name)
-    if not project_data["messages"]:
+    existed = bool(project_data["messages"])
+    if not existed:
         project_data["messages"].append({"role": "system", "content": SYSTEM_PROMPT})
         project_data["model"] = model
         save_project(project_name, project_data)
-    return jsonify({"project": project_name, "model": model, "status": "created", "source": project_data.get("_source", "unknown")})
+    return jsonify({
+        "project": project_name,
+        "model": project_data.get("model", model),
+        "status": project_data.get("status", "em_andamento"),
+        # Nome repetido abre o existente: a interface avisa em vez de
+        # fingir que criou um projeto novo vazio.
+        "existed": existed,
+        "user_messages": _user_message_count(project_data),
+        "source": project_data.get("_source", "unknown"),
+    })
 
 @api_bp.route("/projects/<project_name>", methods=["GET"])
 @require_api_key
@@ -286,7 +323,19 @@ def create_project():
 @validate_project_route
 def get_project(project_name):
     data = load_project(project_name)
-    return jsonify({k: v for k, v in data.items() if not k.startswith("_")})
+    exists = data.get("_source") != "new" or bool(data.get("messages"))
+    payload = {k: v for k, v in data.items() if not k.startswith("_")}
+    payload.update({
+        "project": project_name,
+        "exists": exists,
+        "user_messages": _user_message_count(data),
+        # Histórico visível: a mensagem de sistema é interna.
+        "messages": [m for m in data.get("messages", [])
+                     if m.get("role") in ("user", "assistant")],
+        # Abrir projeto carrega o último SDD salvo, não tela vazia.
+        "sdd_content": _load_saved_sdd(project_name, data) if exists else None,
+    })
+    return jsonify(payload)
 
 @api_bp.route("/projects/<project_name>", methods=["PATCH"])
 @require_api_key
@@ -439,6 +488,16 @@ def regenerate_sdd(project_name):
     project_data = load_project(project_name)
     if not project_data["messages"]:
         return jsonify({"error": "Projeto sem histórico"}), 400
+    body = request.json or {}
+    if (_user_message_count(project_data) == 0
+            and not body.get("confirm_suggestions")):
+        # Gerar sem entrevista inventa requisito sem origem: só com
+        # confirmação explícita de que será sugestão do arquiteto.
+        return jsonify({
+            "error": "Entrevista ainda não começou: responda ao arquiteto "
+                     "antes de gerar, ou confirme gerar só com sugestões.",
+            "code": "sem_entrevista",
+        }), 400
 
     try:
         result = _generate_sdd_for_project(project_data)
@@ -475,36 +534,9 @@ def export_sdd_pdf(project_name):
     Suporta renderização de diagramas Mermaid via Playwright (modo headless).
     Caso o Playwright não esteja disponível, utiliza WeasyPrint (sem diagramas).
     """
-    # 1. Buscar o conteúdo do SDD
-    sdd_content = None
+    # 1. Buscar o conteúdo do SDD (Supabase ou arquivo local)
     project_data = load_project(project_name)
-
-    # Tenta buscar do Supabase primeiro
-    if project_data.get("id"):
-        sb = get_supabase()
-        if sb:
-            try:
-                result = (
-                    sb.table("sdds")
-                    .select("content")
-                    .eq("project_id", project_data["id"])
-                    .order("version", desc=True)
-                    .limit(1)
-                    .execute()
-                )
-                if result.data:
-                    sdd_content = result.data[0]["content"]
-            except Exception as e:
-                log.warning(f"Erro ao buscar SDD do Supabase: {e}")
-
-    # Fallback para arquivo local
-    if not sdd_content:
-        md_file = PROJECTS_DIR / f"{project_name}_SDD.md"
-        if md_file.exists():
-            try:
-                sdd_content = md_file.read_text(encoding="utf-8")
-            except Exception as e:
-                log.error(f"Erro ao ler arquivo local {md_file}: {e}")
+    sdd_content = _load_saved_sdd(project_name, project_data)
 
     if not sdd_content:
         return jsonify({"error": "Nenhum SDD encontrado para este projeto"}), 404
