@@ -14,6 +14,11 @@ import re
 from config import REQUIRED_SECTIONS
 from validator import Validator
 
+try:
+    from groq_client import generate_response
+except Exception:  # ambiente sem o cliente Groq: score LLM degrada para 0
+    generate_response = None
+
 log = logging.getLogger("formalizeai")
 
 
@@ -163,7 +168,8 @@ class Scorer:
             return 0
 
         try:
-            from groq_client import generate_response
+            if generate_response is None:
+                raise RuntimeError("cliente Groq indisponível")
 
             prompt = (
                 f"Avalie a qualidade técnica da seção '{section_name}' abaixo de um "
@@ -210,7 +216,8 @@ class Scorer:
             return 1
 
         try:
-            from groq_client import generate_response
+            if generate_response is None:
+                raise RuntimeError("cliente Groq indisponível")
 
             prompt = (
                 "Avalie a qualidade técnica da seção abaixo de um SDD de 1 a 5.\n"
@@ -241,7 +248,12 @@ class Scorer:
         total = 0
         for section_name, header in Scorer._LLM_SECTIONS.items():
             content = Scorer._extract_section(sdd, header)
-            section_score = Scorer._llm_score_section(section_name, content)
+            try:
+                section_score = Scorer._llm_score_section(section_name, content)
+            except Exception as e:
+                # Degradação graciosa: seção sem nota, sistema não quebra.
+                log.warning(f"LLM score falhou para '{section_name}': {e}")
+                section_score = 0
             results[section_name] = {"score": section_score, "max": 2}
             total += section_score
 

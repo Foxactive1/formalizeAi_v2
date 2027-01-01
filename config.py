@@ -42,6 +42,25 @@ RATE_LIMIT_PERIOD = int(os.environ.get("RATE_LIMIT_PERIOD", 60))
 # Orquestração
 MAX_ORCHESTRATION_CYCLES = int(os.environ.get("MAX_ORCHESTRATION_CYCLES", 3))
 
+# Revisão crítica LLM como gate de aprovação do SDD.
+# Padrão ligada quando há chave; sem chave, o resultado declara a
+# degradação em vez de aprovar em silêncio. Desligar volta ao
+# comportamento anterior (score LLM só informativo, pós-aprovação).
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on", "sim")
+
+REVIEW_ENABLED = _env_bool("SDD_REVIEW_ENABLED", True)
+# Juiz maior que o 8b do score informativo; configurável por ambiente.
+REVIEW_MODEL = os.environ.get("SDD_REVIEW_MODEL", "llama-3.3-70b-versatile")
+# Limites declarados do que o revisor recebe: documento inteiro até o
+# teto; acima dele, seções resumidas com marcador explícito no texto.
+REVIEW_MAX_CHARS = int(os.environ.get("SDD_REVIEW_MAX_CHARS", 48000))
+REVIEW_INTERVIEW_MAX_CHARS = int(
+    os.environ.get("SDD_REVIEW_INTERVIEW_MAX_CHARS", 12000))
+
 # Diretório de projetos (fallback local)
 def resolve_projects_dir() -> Path:
     env_dir = os.environ.get("PROJECTS_DIR")

@@ -23,7 +23,8 @@ class PromptEngine:
 
     @staticmethod
     def fix_prompt(validation: dict, score: int, max_score: int,
-                   section_scores: dict = None) -> str:
+                   section_scores: dict = None,
+                   review_issues: list = None) -> str:
         """Prompt de correção para o ciclo de orquestração.
 
         Lista os headers exatos faltantes, as faltas estruturais, as
@@ -97,11 +98,24 @@ class PromptEngine:
             )
         else:
             missing_block = "Nenhum header faltando; o problema é profundidade do conteúdo."
+        if review_issues:
+            review_block = (
+                "\nRevisão crítica reprovou o documento (corrija cada issue "
+                "na seção indicada; invenção sem base na entrevista só pode "
+                "ficar se marcada como *(Sugestão do Arquiteto)*):\n"
+                + "\n".join(
+                    f"  - {item.get('section', 'Geral')}: {item.get('issue', '')}"
+                    for item in review_issues)
+                + "\n"
+            )
+        else:
+            review_block = ""
         all_headers = "\n".join(f"  - `{header}`" for header in REQUIRED_SECTIONS)
         return (
             f"O SDD gerado não atingiu o padrão mínimo.\n\n"
             f"Score atual: {score}/{max_score}.\n"
-            f"{missing_block}\n{piores_block}{consistency_block}{structural_block}\n"
+            f"{missing_block}\n{piores_block}{review_block}"
+            f"{consistency_block}{structural_block}\n"
             "**INSTRUÇÕES CRÍTICAS DE CORREÇÃO:**\n"
             "1. Regenere o documento com EXATAMENTE estes 15 headers, nesta ordem, "
             f"sem renomear, juntar ou criar seções numeradas extras:\n{all_headers}\n"
