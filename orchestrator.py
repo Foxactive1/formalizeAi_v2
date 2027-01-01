@@ -24,6 +24,7 @@ from groq_client import generate_with_fallback
 from config import (
     QUALITY_THRESHOLD, REQUIRED_SECTIONS, MAX_ORCHESTRATION_CYCLES,
     REVIEW_ENABLED, REVIEW_MODEL,
+    GENERATION_TEMPERATURE, GENERATION_MAX_TOKENS, ALLOW_WEAK_FALLBACK,
 )
 from cache import get_cache, set_cache
 from prompt_engine import PromptEngine
@@ -63,9 +64,59 @@ def _cache_key(messages: list, model: str) -> str:
     # revisão não pode ser servido depois que o gate é ligado.
     payload = json.dumps(
         {"messages": messages[-5:], "model": model,
-         "review_enabled": REVIEW_ENABLED, "review_model": REVIEW_MODEL},
+         "review_enabled": REVIEW_ENABLED, "review_model": REVIEW_MODEL,
+         "generation_temperature": GENERATION_TEMPERATURE,
+         "generation_max_tokens": GENERATION_MAX_TOKENS,
+         "allow_weak_fallback": ALLOW_WEAK_FALLBACK},
         sort_keys=True)
     return f"orch:{sha256(payload.encode()).hexdigest()}"
+
+
+def _normalize_generation(raw, requested_model: str) -> dict:
+    """Normaliza a geração para dict com metadados declarados.
+
+    generate_with_fallback retorna dict (modelo usado, fallback,
+    finish_reason, truncamento); texto puro (mocks/compatibilidade)
+    vira dict assumindo o modelo solicitado, sem fallback.
+    """
+    if isinstance(raw, dict):
+        generation = dict(raw)
+        generation.setdefault("content", "")
+        generation.setdefault("requested_model", requested_model)
+        generation.setdefault(
+            "model_used", generation.get("model") or requested_model)
+        generation.setdefault(
+            "fallback_used",
+            generation["model_used"] != generation["requested_model"])
+        generation.setdefault("attempted_models", [generation["model_used"]])
+        generation.setdefault("finish_reason", None)
+        generation.setdefault(
+            "truncated", generation["finish_reason"] == "length")
+        return generation
+    return {
+        "content": raw or "",
+        "requested_model": requested_model,
+        "model_used": requested_model,
+        "fallback_used": False,
+        "attempted_models": [requested_model],
+        "finish_reason": None,
+        "truncated": False,
+    }
+
+
+def _is_truncated(generation: dict, sdd: str) -> bool:
+    """Truncamento: finish_reason length ou última seção ausente.
+
+    Resposta curta sem nenhuma seção não é truncamento (é só ruim);
+    documento que começou o SDD e não chegou à seção 15 foi cortado
+    ou parou no meio — nos dois casos, não passa como completo.
+    """
+    if generation.get("truncated") or \
+            generation.get("finish_reason") == "length":
+        return True
+    if not sdd or "## 1." not in sdd:
+        return False
+    return REQUIRED_SECTIONS[-1].lower() not in sdd.lower()
 
 
 class Orchestrator:
@@ -84,6 +135,7 @@ class Orchestrator:
 
         sdd = ""
         score = 0
+        generation = _normalize_generation("", self.model)
         validation = {"valid": False, "missing": REQUIRED_SECTIONS}
         last_response = ""
         interview_messages = list(messages)
@@ -103,16 +155,37 @@ class Orchestrator:
             log.info(f"Orchestrator: ciclo {cycle}/{self.MAX_CYCLES} — modelo {self.model}")
 
             try:
-                last_response = generate_with_fallback(messages, preferred_model=self.model)
+                raw_generation = generate_with_fallback(messages, preferred_model=self.model)
             except RuntimeError as e:
                 log.error(f"Falha total na geração: {e}")
                 return _safe_json({
                     "status": "error",
                     "message": str(e),
                     "cycles": cycle,
+                    "generation": {
+                        "requested_model": self.model,
+                        "model_used": None,
+                        "fallback_used": False,
+                        "attempted_models": [],
+                        "finish_reason": None,
+                        "truncated": False,
+                    },
                 })
 
+            generation = _normalize_generation(raw_generation, self.model)
+            last_response = generation["content"]
             sdd = _extract_sdd(last_response)
+            generation["truncated"] = _is_truncated(generation, sdd)
+            if generation["fallback_used"]:
+                log.warning(
+                    f"Ciclo {cycle}: fallback de modelo declarado — "
+                    f"solicitado={generation['requested_model']} "
+                    f"usado={generation['model_used']}")
+            if generation["truncated"]:
+                log.warning(
+                    f"Ciclo {cycle}: geração truncada "
+                    f"(finish_reason={generation['finish_reason']}) — "
+                    f"documento cortado não passa como completo")
             validation = Validator.validate(sdd)
 
             # Ciclos intermediários: usa apenas o score heurístico (rápido, sem custo LLM)
@@ -125,7 +198,8 @@ class Orchestrator:
                 f"consistency_issues={len(validation.get('consistency_issues') or [])}"
             )
 
-            if validation["valid"] and score >= QUALITY_THRESHOLD:
+            if validation["valid"] and score >= QUALITY_THRESHOLD \
+                    and not generation["truncated"]:
                 # Gate de revisão crítica antes da aprovação final.
                 review = CriticalReviewer.review(sdd, interview_messages)
                 if review["ran"] and not review["approved"]:
@@ -176,23 +250,35 @@ class Orchestrator:
                     "breakdown": breakdown,
                     "llm_sections": llm_result["by_section"],
                     "review": review,
+                    "generation": generation,
                 }
+                warnings = []
                 if review.get("degraded"):
                     # Não aprova em silêncio: a degradação vai declarada.
-                    result["warning"] = (
+                    warnings.append(
                         "Aprovado sem revisão crítica: "
                         + (review.get("reason") or "revisor indisponível")
                         + ". Revisão manual recomendada."
                     )
+                if generation["fallback_used"]:
+                    warnings.append(
+                        "Fallback de modelo declarado: solicitado "
+                        f"{generation['requested_model']}, gerado por "
+                        f"{generation['model_used']}."
+                    )
+                if warnings:
+                    result["warning"] = " ".join(warnings)
                 result = _safe_json(result)
                 set_cache(cache_key, json.dumps(result))
                 return result
 
-            # Não atingiu o threshold — injeta prompt de correção para o próximo ciclo
+            # Não atingiu o threshold (ou veio truncado) — injeta prompt
+            # de correção para o próximo ciclo, declarando o truncamento.
             if cycle < self.MAX_CYCLES:
                 fix_msg = PromptEngine.fix_prompt(
                     validation, score, Scorer.MAX_SCORE,
-                    section_scores=Scorer.section_scores(sdd))
+                    section_scores=Scorer.section_scores(sdd),
+                    truncated=generation["truncated"])
                 messages = messages + [{"role": "user", "content": fix_msg}]
                 log.info(f"Ciclo {cycle} insuficiente — injetando prompt de correção")
 
@@ -209,6 +295,20 @@ class Orchestrator:
                 " " + (review.get("reason") or "Revisão crítica não rodou.")
                 + "."
             )
+        generation_note = ""
+        if generation.get("truncated"):
+            generation_note += (
+                " Geração truncada (finish_reason="
+                f"{generation.get('finish_reason')}, última seção "
+                "ausente/incompleta) após todos os ciclos: o documento "
+                "cortado não foi aceito como completo."
+            )
+        if generation.get("fallback_used"):
+            generation_note += (
+                " Fallback de modelo declarado: solicitado "
+                f"{generation.get('requested_model')}, gerado por "
+                f"{generation.get('model_used')}."
+            )
         return _safe_json({
             "status": "needs_review",
             "sdd": sdd,
@@ -220,11 +320,12 @@ class Orchestrator:
             "validation": validation,
             "breakdown": breakdown,
             "review": review,
+            "generation": generation,
             "warning": (
                 f"Não aprovado após {self.MAX_CYCLES} ciclos "
                 f"(score {score}/{Scorer.MAX_SCORE}, threshold {QUALITY_THRESHOLD}, "
                 f"{len(validation.get('issues') or [])} falta(s) estrutural(is)/"
-                f"de consistência).{review_note} "
+                f"de consistência).{review_note}{generation_note} "
                 "Revisão manual recomendada."
             ),
         })
