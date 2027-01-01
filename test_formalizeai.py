@@ -1078,3 +1078,139 @@ def test_orchestrator_fallback_declarado_no_aprovado(
     assert result["generation"]["model_used"] == "mixtral-8x7b-32768"
     assert "Fallback de modelo declarado" in result["warning"]
     assert "mixtral-8x7b-32768" in result["warning"]
+
+
+# ---------------------------------------------------------------------------
+# Veredito completo nas rotas + painel na interface
+# ---------------------------------------------------------------------------
+
+def _orch_result_needs_review():
+    """Resultado do Orchestrator com tudo que a tela precisa exibir."""
+    validation = Validator.validate(SDD_BASE)  # só headers: raso de verdade
+    return {
+        "status": "needs_review",
+        "sdd": SDD_BASE,
+        "score": 5,
+        "heuristic_score": 5,
+        "llm_score": 0,
+        "max_score": Scorer.MAX_SCORE,
+        "cycles": 3,
+        "validation": validation,
+        "breakdown": Scorer.breakdown(SDD_BASE),
+        "review": _review_result(approved=False, issues=[_ISSUE_REVISAO]),
+        "generation": {
+            "content": "resposta bruta que não deve duplicar na rota",
+            "requested_model": "llama-3.3-70b-versatile",
+            "model_used": "mixtral-8x7b-32768",
+            "fallback_used": True,
+            "attempted_models": ["llama-3.3-70b-versatile",
+                                 "mixtral-8x7b-32768"],
+            "finish_reason": "length",
+            "truncated": True,
+        },
+        "warning": "Não aprovado após 3 ciclos. Revisão manual recomendada.",
+    }
+
+
+def _assert_veredito_completo(payload):
+    assert payload["status"] == "needs_review"
+    assert payload["threshold"] == QUALITY_THRESHOLD
+    assert payload["heuristic_score"] == 5
+    assert payload["heuristic_max_score"] == Scorer.MAX_SCORE
+    assert payload["warning"].startswith("Não aprovado")
+    # Revisão crítica repassada com issues por seção.
+    assert payload["review"]["ran"] is True
+    assert payload["review"]["approved"] is False
+    assert payload["review"]["issues"] == [_ISSUE_REVISAO]
+    # Geração repassada sem duplicar o conteúdo bruto.
+    assert payload["generation"]["model_used"] == "mixtral-8x7b-32768"
+    assert payload["generation"]["fallback_used"] is True
+    assert payload["generation"]["truncated"] is True
+    assert "content" not in payload["generation"]
+    # Validação completa: estrutural, consistência, grounding e issues.
+    validation = payload["validation"]
+    assert validation["valid"] is False
+    assert validation["issues"], "needs_review tem que dizer o que falta"
+    assert "structural" in validation
+    assert "consistency_issues" in validation
+    assert validation["grounding"]["total"] == 0
+    # Nota 0–10 das 15 seções.
+    by_section = payload["breakdown"]["by_section"]
+    assert set(by_section) == set(REQUIRED_SECTIONS)
+    assert all(0 <= d["score"] <= d["max"] == 10
+               for d in by_section.values())
+
+
+@patch("routes.save_project")
+@patch("routes.save_sdd", return_value="projeto_SDD.md")
+@patch("routes.Orchestrator")
+@patch("routes.load_project")
+def test_regenerate_repassa_veredito_completo(
+        mock_load, mock_orch_cls, mock_save_sdd, mock_save, client):
+    mock_load.return_value = {
+        "messages": [{"role": "user", "content": "agenda para clínicas"}],
+        "model": "llama-3.3-70b-versatile",
+    }
+    mock_orch_cls.return_value.run.return_value = _orch_result_needs_review()
+
+    response = client.post("/api/projects/projeto/regenerate-sdd", json={})
+
+    assert response.status_code == 200
+    _assert_veredito_completo(response.get_json())
+
+
+@patch("routes.Orchestrator")
+def test_generate_repassa_veredito_completo(mock_orch_cls, client):
+    mock_orch_cls.return_value.run.return_value = _orch_result_needs_review()
+
+    response = client.post("/api/generate", json={"prompt": "agenda"})
+
+    assert response.status_code == 200
+    _assert_veredito_completo(response.get_json())
+
+
+@patch("routes.save_project")
+@patch("routes.save_sdd", return_value="projeto_SDD.md")
+@patch("routes.generate_response")
+@patch("routes.load_project")
+def test_chat_final_declara_veredito_sem_revisao(
+        mock_load, mock_generate, mock_save_sdd, mock_save, client):
+    """Finalização pelo chat: veredito presente e revisão declarada ausente."""
+    mock_load.return_value = {
+        "messages": [{"role": "system", "content": "sistema"}],
+        "model": "llama-3.3-70b-versatile",
+    }
+    mock_generate.return_value = "[FINALIZANDO SDD]\n" + SDD_BASE
+
+    response = client.post(
+        "/api/projects/projeto/chat",
+        json={"message": "pode gerar o SDD"})
+
+    assert response.status_code == 200
+    orch = response.get_json()["orchestrator"]
+    assert orch["status"] == "needs_review"
+    assert orch["threshold"] == QUALITY_THRESHOLD
+    assert orch["validation"]["issues"], "needs_review diz o que falta"
+    assert set(orch["breakdown"]["by_section"]) == set(REQUIRED_SECTIONS)
+    assert orch["review"]["ran"] is False
+    assert "não passa pelo Orchestrator" in orch["review"]["reason"]
+    assert orch["generation"]["model_used"] == "llama-3.3-70b-versatile"
+    assert orch["generation"]["truncated"] is None
+    assert "Gerar SDD agora" in orch["warning"]
+
+
+def test_interface_contem_painel_do_veredito():
+    """A tela tem os elementos do veredito e renderiza sem innerHTML."""
+    path = os.path.join(os.path.dirname(__file__), "templates", "index.html")
+    with open(path, encoding="utf-8") as fp:
+        html = fp.read()
+    for element_id in (
+            "verdict", "verdict-status", "verdict-cut", "verdict-next",
+            "verdict-warnings", "verdict-issues", "verdict-sections",
+            "verdict-grounding", "verdict-review", "verdict-generation"):
+        assert f'id="{element_id}"' in html
+    for trecho in ("Corte de aprovação", "Nota por seção (piores primeiro)",
+                   "Origem dos requisitos", "Revisão crítica",
+                   "Próximo passo", "textContent"):
+        assert trecho in html
+    assert "innerHTML" not in html

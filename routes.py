@@ -127,6 +127,38 @@ def _validate_message(message: str) -> str:
         raise ValueError(f"Mensagem excede {MAX_MESSAGE_LENGTH} caracteres")
     return msg
 
+# ------------------------- Veredito completo -------------------------
+def _public_generation(generation):
+    """generation sem o conteúdo bruto (já vai em sdd_content)."""
+    if not isinstance(generation, dict):
+        return generation
+    return {k: v for k, v in generation.items() if k != "content"}
+
+def _verdict_fields(result: dict) -> dict:
+    """Campos do veredito que a interface exibe — nada descartado.
+
+    Repassa review (revisão crítica), generation (modelo/fallback/
+    truncamento), warning, validação completa (estrutural, consistência,
+    grounding com issues) e breakdown com nota 0–10 por seção.
+    """
+    sdd = result.get("sdd") or ""
+    return {
+        "score": result.get("score"),
+        "max_score": result.get("max_score", Scorer.MAX_SCORE),
+        "heuristic_score": result.get("heuristic_score", result.get("score")),
+        "heuristic_max_score": Scorer.MAX_SCORE,
+        "llm_score": result.get("llm_score"),
+        "llm_sections": result.get("llm_sections"),
+        "threshold": QUALITY_THRESHOLD,
+        "status": result.get("status"),
+        "cycles": result.get("cycles"),
+        "validation": result.get("validation"),
+        "breakdown": result.get("breakdown") or Scorer.breakdown(sdd),
+        "review": result.get("review"),
+        "generation": _public_generation(result.get("generation")),
+        "warning": result.get("warning"),
+    }
+
 # ------------------------- Models -------------------------
 @api_bp.route("/models", methods=["GET"])
 def list_models():
@@ -252,12 +284,54 @@ def chat(project_name):
             from scorer import Scorer as _Scorer
             score   = _Scorer.score(sdd_content)
             validation = Validator.validate(sdd_content)
+            status = "approved" if (validation["valid"] and score >= QUALITY_THRESHOLD) else "needs_review"
+            # A finalização pelo chat não passa pelo Orchestrator (unificar
+            # os dois motores é outro passo): o veredito declara isso em
+            # vez de fingir revisão/fallback/truncamento que não rodaram.
+            faltas = (len(validation.get("issues") or [])
+                      + len(validation.get("grounding_issues") or []))
+            if status == "needs_review":
+                warning = (
+                    f"Não aprovado na finalização pelo chat (score "
+                    f"{score}/{Scorer.MAX_SCORE}, corte {QUALITY_THRESHOLD}, "
+                    f"{faltas} falta(s) listada(s) no veredito). Continue a "
+                    "entrevista ou use 'Gerar SDD agora' para rodar os "
+                    "ciclos de correção e a revisão crítica.")
+            else:
+                warning = (
+                    "Aprovado na finalização pelo chat, sem ciclos de "
+                    "correção nem revisão crítica. Use 'Gerar SDD agora' "
+                    "para o pipeline completo.")
             orch_result = {
                 "response":   assistant_response,
                 "sdd":        sdd_content,
                 "score":      score,
+                "heuristic_score": score,
+                "llm_score":  None,
+                "max_score":  Scorer.MAX_SCORE,
                 "validation": validation,
-                "status":     "approved" if (validation["valid"] and score >= QUALITY_THRESHOLD) else "needs_review",
+                "breakdown":  _Scorer.breakdown(sdd_content),
+                "review": {
+                    "enabled": False,
+                    "ran": False,
+                    "approved": None,
+                    "verdict": None,
+                    "issues": [],
+                    "issues_by_section": {},
+                    "degraded": False,
+                    "reason": "revisão crítica não executada: finalização "
+                              "pelo chat não passa pelo Orchestrator",
+                },
+                "generation": {
+                    "requested_model": model,
+                    "model_used": model,
+                    "fallback_used": None,
+                    "attempted_models": [model],
+                    "finish_reason": None,
+                    "truncated": None,
+                },
+                "warning":    warning,
+                "status":     status,
                 "cycles":     1,
             }
             project_data["status"] = "finalizado"
@@ -276,14 +350,7 @@ def chat(project_name):
         "sdd_content": sdd_content,
     }
     if orch_result:
-        response_payload["orchestrator"] = {
-            "score": orch_result["score"],
-            "max_score": Scorer.MAX_SCORE,
-            "status": orch_result["status"],
-            "cycles": orch_result["cycles"],
-            "validation": orch_result["validation"],
-            "breakdown": Scorer.breakdown(orch_result.get("sdd", "")),
-        }
+        response_payload["orchestrator"] = _verdict_fields(orch_result)
     return jsonify(response_payload)
 
 # ------------------------- Direct Generation -------------------------
@@ -303,15 +370,16 @@ def generate_sdd():
     orch = Orchestrator(model)
     result = orch.run(messages)
     project_id = sha256(prompt.encode()).hexdigest()[:16]
+    if result.get("status") == "error":
+        return jsonify({
+            "project_id": project_id,
+            "error": result.get("message", "falha na geração"),
+            **_verdict_fields(result),
+        }), 503
     return jsonify({
         "project_id": project_id,
-        "sdd": result["sdd"],
-        "score": result["score"],
-        "max_score": Scorer.MAX_SCORE,
-        "status": result["status"],
-        "cycles": result["cycles"],
-        "validation": result["validation"],
-        "breakdown": Scorer.breakdown(result.get("sdd", "")),
+        "sdd": result.get("sdd"),
+        **_verdict_fields(result),
     })
 
 # ------------------------- Regenerate -------------------------
@@ -338,8 +406,15 @@ def regenerate_sdd(project_name):
         log.error(f"regenerate_sdd falhou para '{project_name}': {e}")
         return jsonify({"error": str(e)}), 503
 
+    if result.get("status") == "error":
+        return jsonify({
+            "project": project_name,
+            "error": result.get("message", "falha na geração"),
+            **_verdict_fields(result),
+        }), 503
+
     sdd_path = None
-    if result["sdd"]:
+    if result.get("sdd"):
         sdd_path = save_sdd(project_name, result["sdd"], project_data)
         project_data["status"] = "finalizado"
         save_project(project_name, project_data)
@@ -348,12 +423,7 @@ def regenerate_sdd(project_name):
         "project": project_name,
         "sdd_content": result["sdd"],
         "sdd_path": sdd_path,
-        "score": result["score"],
-        "max_score": Scorer.MAX_SCORE,
-        "status": result["status"],
-        "cycles": result["cycles"],
-        "validation": result["validation"],
-        "breakdown": Scorer.breakdown(result.get("sdd", "")),
+        **_verdict_fields(result),
     })
 
 # ------------------------- Export PDF -------------------------
