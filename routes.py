@@ -1,5 +1,6 @@
 import io
 import re
+import bleach
 import logging
 from functools import wraps
 from prompt_engine import PromptEngine
@@ -81,7 +82,7 @@ PDF_HTML_TEMPLATE = """
         mermaid.initialize({
             startOnLoad: true,
             theme: 'default',
-            securityLevel: 'loose',
+            securityLevel: 'strict',
             fontFamily: 'Segoe UI'
         });
         // Expõe função global para ser chamada pelo Playwright após carregamento
@@ -110,13 +111,53 @@ PDF_HTML_TEMPLATE = """
 """
 
 def require_api_key(f):
+    """Fail closed: protected routes are never public when the key is unset."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        if X_API_KEY:
-            if request.headers.get("X-Api-Key", "") != X_API_KEY:
-                return jsonify({"error": "Unauthorized — X-Api-Key inválida"}), 401
+        if not X_API_KEY:
+            log.error("X_API_KEY ausente; rota protegida indisponível.")
+            return jsonify({"error": "Autenticação não configurada no servidor."}), 503
+        import hmac
+        supplied = request.headers.get("X-Api-Key", "")
+        if not supplied or not hmac.compare_digest(supplied, X_API_KEY):
+            return jsonify({"error": "Unauthorized"}), 401
         return f(*args, **kwargs)
     return decorated
+
+
+_PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def _validate_project_name(project_name):
+    if not isinstance(project_name, str) or not _PROJECT_NAME_RE.fullmatch(project_name):
+        raise ValueError("Nome de projeto inválido. Use até 80 caracteres alfanuméricos, ponto, hífen ou sublinhado.")
+    if ".." in project_name:
+        raise ValueError("Nome de projeto inválido.")
+    return project_name
+
+
+def validate_project_route(f):
+    @wraps(f)
+    def decorated(project_name, *args, **kwargs):
+        try:
+            _validate_project_name(project_name)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return f(project_name, *args, **kwargs)
+    return decorated
+
+
+def _sanitize_sdd_html(html):
+    allowed_tags = {
+        "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+        "strong", "em", "del", "blockquote", "ul", "ol", "li",
+        "pre", "code", "table", "thead", "tbody", "tr", "th", "td",
+        "a", "span", "div",
+    }
+    allowed_attrs = {"a": ["href", "title"], "code": ["class"],
+                     "pre": ["class"], "div": ["class"], "span": ["class"]}
+    return bleach.clean(html, tags=allowed_tags, attributes=allowed_attrs,
+                        protocols={"http", "https", "mailto"}, strip=True)
 
 def _validate_message(message: str) -> str:
     if not message or not isinstance(message, str):
@@ -225,6 +266,10 @@ def list_projects():
 def create_project():
     data = request.json or {}
     project_name = (data.get("name") or f"projeto-{datetime.now().strftime('%Y%m%d-%H%M')}").strip()
+    try:
+        _validate_project_name(project_name)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     model = data.get("model", DEFAULT_MODEL)
     if model not in AVAILABLE_MODELS:
         return jsonify({"error": f"Modelo inválido. Escolha: {AVAILABLE_MODELS}"}), 400
@@ -238,6 +283,7 @@ def create_project():
 @api_bp.route("/projects/<project_name>", methods=["GET"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def get_project(project_name):
     data = load_project(project_name)
     return jsonify({k: v for k, v in data.items() if not k.startswith("_")})
@@ -245,6 +291,7 @@ def get_project(project_name):
 @api_bp.route("/projects/<project_name>", methods=["PATCH"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def update_project(project_name):
     body = request.json or {}
     project_data = load_project(project_name)
@@ -260,6 +307,7 @@ def update_project(project_name):
 @api_bp.route("/projects/<project_name>", methods=["DELETE"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def delete_project(project_name):
     sb = get_supabase()
     if sb:
@@ -281,6 +329,7 @@ def delete_project(project_name):
 @api_bp.route("/projects/<project_name>/chat", methods=["POST"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def chat(project_name):
     try:
         body = request.json or {}
@@ -385,6 +434,7 @@ def generate_sdd():
 @api_bp.route("/projects/<project_name>/regenerate-sdd", methods=["POST"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def regenerate_sdd(project_name):
     project_data = load_project(project_name)
     if not project_data["messages"]:
@@ -418,6 +468,7 @@ def regenerate_sdd(project_name):
 @api_bp.route("/projects/<project_name>/sdd/pdf", methods=["GET"])
 @require_api_key
 @rate_limit
+@validate_project_route
 def export_sdd_pdf(project_name):
     """
     Exporta o SDD do projeto como PDF.
@@ -482,11 +533,12 @@ def export_sdd_pdf(project_name):
             )
             return pattern.sub(r'<pre class="mermaid">\1</pre>', html)
 
-        html_body = convert_mermaid_blocks(html_body)
+        html_body = _sanitize_sdd_html(convert_mermaid_blocks(html_body))
 
     except ImportError:
         # Fallback mínimo: exibir como texto pré-formatado
-        html_body = f"<pre>{sdd_content}</pre>"
+        from markupsafe import escape
+        html_body = f"<pre>{escape(sdd_content)}</pre>"
 
     # 3. Renderizar HTML completo com template Jinja2
     try:
