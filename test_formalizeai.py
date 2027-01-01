@@ -93,6 +93,8 @@ sequenceDiagram
 ## 9. Segurança
 Autenticação JWT com OAuth2, senhas com bcrypt, dados sensíveis com AES-256,
 headers de segurança CSP, HSTS e X-Frame-Options em todas as respostas.
+Endpoints protegidos por Authorization: POST /v1/agendamentos exige papel
+recepção/admin; GET /v1/horarios exige usuário autenticado.
 
 ## 10. Observabilidade
 Logs estruturados em JSON com níveis, métricas de negócio e infraestrutura
@@ -100,6 +102,8 @@ via Prometheus e tracing distribuído entre serviços.
 
 ## 11. Deploy
 Pipeline CI/CD com GitHub Actions; ambientes dev, staging e produção.
+A aplicação Python/Flask roda em container atrás do load balancer, com
+PostgreSQL gerenciado e Redis para cache de horários.
 ```mermaid
 flowchart TD
   LB[Load Balancer] --> App[Instância da app]
@@ -116,6 +120,9 @@ PostgreSQL como fonte da verdade. Consequências: menos peças, gargalo futuro.
 ## 13. Testes
 Pirâmide: unitários nas regras, integração API+banco e E2E do agendamento,
 com pytest e Cypress; cobertura das regras críticas acima de 80%.
+Cobertura por requisito: RF01 login, RF02 cadastro, RF03 agenda, RF04
+reserva com conflito recusado e RF05 lembrete. Endpoints testados:
+GET /v1/horarios e POST /v1/agendamentos (sucesso, conflito 409 e sem token).
 
 ## 14. Riscos
 | Risco | Probabilidade | Impacto | Plano de Contingência |
@@ -125,8 +132,8 @@ com pytest e Cypress; cobertura das regras críticas acima de 80%.
 | Vazamento de dados | Baixa | Alto | Minimização e auditoria |
 
 ## 15. Roadmap
-MVP v1.0: agenda e lembretes. Versões futuras: v1.1 pagamento antecipado,
-2.0 relatórios de ocupação.
+MVP v1.0: RF01 login, RF02 cadastro, RF03 agenda, RF04 reserva e RF05
+lembrete. Versões futuras: v1.1 pagamento antecipado, 2.0 relatórios.
 """
 
 # Bônus só conta na seção certa: o documento completo já tem Mermaid em
@@ -517,3 +524,82 @@ def test_orchestrator_nao_aprova_documento_raso(mock_generate):
     assert result["validation"]["structural_ok"] is False
     assert result["validation"]["issues"]
     assert mock_generate.call_count == orch.MAX_CYCLES
+
+
+# -----------------------------------------------------------------------
+# 9. Score por seção + consistência cruzada
+# -----------------------------------------------------------------------
+
+def test_consistente_mantem_nota_e_detalhe_por_secao():
+    """Documento consistente: sem divergência, nota máxima, 15 seções no detalhe."""
+    result = Validator.validate(SDD_COMPLETO)
+    assert result["consistency_ok"] is True
+    assert result["consistency_issues"] == []
+    bd = Scorer.breakdown(SDD_COMPLETO)
+    assert bd["total"] == Scorer.MAX_SCORE
+    assert bd["consistency_penalty"] == 0
+    assert list(bd["by_section"]) == REQUIRED_SECTIONS
+    assert all(d["score"] == d["max"] for d in bd["by_section"].values())
+
+
+def test_rf_sem_teste_perde_nota_apontando_onde():
+    sdd = SDD_COMPLETO.replace("RF03 agenda, RF04\nreserva com conflito recusado",
+                               "RF03 agenda, reserva com conflito recusado")
+    result = Validator.validate(sdd)
+    assert result["valid"] is False
+    assert any("RF04" in i and "Testes" in i
+               for i in result["consistency_issues"])
+    bd = Scorer.breakdown(sdd)
+    assert bd["total"] < Scorer.MAX_SCORE
+    assert bd["consistency_penalty"] >= 1
+    assert bd["by_section"]["## 13. Testes"]["score"] < bd["by_section"]["## 13. Testes"]["max"]
+    assert bd["by_section"]["## 6. Arquitetura"]["score"] == 10
+
+
+def test_entidade_sem_api_perde_nota_apontando_onde():
+    sdd = SDD_COMPLETO.replace(
+        "CLINICA ||--o{ AGENDAMENTO : recebe",
+        "CLINICA ||--o{ AGENDAMENTO : recebe\n  PAGAMENTO ||--o{ AGENDAMENTO : quita")
+    result = Validator.validate(sdd)
+    assert any("PAGAMENTO" in i and "APIs" in i
+               for i in result["consistency_issues"])
+    bd = Scorer.breakdown(sdd)
+    assert bd["total"] < Scorer.MAX_SCORE
+    assert bd["by_section"]["## 8. APIs"]["score"] < 10
+
+
+def test_endpoint_sem_teste_e_stack_fora_do_deploy():
+    sdd = SDD_COMPLETO.replace("GET /v1/horarios e POST /v1/agendamentos",
+                               "os endpoints principais")
+    sdd = sdd.replace("A aplicação Python/Flask roda",
+                      "A aplicação roda")
+    result = Validator.validate(sdd)
+    assert any("/v1/horarios" in i for i in result["consistency_issues"])
+    assert any("Deploy" in i and "flask" in i
+               for i in result["consistency_issues"])
+
+
+def test_adr_com_tecnologia_fora_da_stack():
+    sdd = SDD_COMPLETO.replace(
+        "ADR-002 PostgreSQL único. Contexto: consistência da agenda. Decisão:\n"
+        "PostgreSQL como fonte da verdade.",
+        "ADR-002 MongoDB único. Contexto: consistência da agenda. Decisão:\n"
+        "MongoDB como fonte da verdade.")
+    result = Validator.validate(sdd)
+    assert any("ADRs" in i and "mongodb" in i
+               for i in result["consistency_issues"])
+
+
+def test_fix_prompt_prioriza_piores_secoes_e_divergencias():
+    sdd = SDD_COMPLETO.replace("RF03 agenda, RF04\nreserva com conflito recusado",
+                               "RF03 agenda, reserva com conflito recusado")
+    validation = Validator.validate(sdd)
+    prompt = PromptEngine.fix_prompt(
+        validation, Scorer.score(sdd), Scorer.MAX_SCORE,
+        section_scores=Scorer.section_scores(sdd))
+    assert "Seções mais fracas" in prompt
+    assert "Divergências de consistência cruzada" in prompt
+    assert "RF04" in prompt
+    # Priorização: piores seções vêm antes das faltas estruturais genéricas.
+    assert prompt.index("Seções mais fracas") < prompt.index("INSTRUÇÕES CRÍTICAS")
+    assert "## 13. Testes" in prompt.split("Divergências")[0]

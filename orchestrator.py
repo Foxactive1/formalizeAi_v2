@@ -92,7 +92,8 @@ class Orchestrator:
             log.info(
                 f"Ciclo {cycle}: heuristic_score={score}/{Scorer.MAX_SCORE} "
                 f"valid={validation['valid']} missing={len(validation['missing'])} "
-                f"structural_issues={len(validation.get('issues') or [])}"
+                f"structural_issues={len(validation.get('issues') or [])} "
+                f"consistency_issues={len(validation.get('consistency_issues') or [])}"
             )
 
             if validation["valid"] and score >= QUALITY_THRESHOLD:
@@ -125,7 +126,9 @@ class Orchestrator:
 
             # Não atingiu o threshold — injeta prompt de correção para o próximo ciclo
             if cycle < self.MAX_CYCLES:
-                fix_msg = PromptEngine.fix_prompt(validation, score, Scorer.MAX_SCORE)
+                fix_msg = PromptEngine.fix_prompt(
+                    validation, score, Scorer.MAX_SCORE,
+                    section_scores=Scorer.section_scores(sdd))
                 messages = messages + [{"role": "user", "content": fix_msg}]
                 log.info(f"Ciclo {cycle} insuficiente — injetando prompt de correção")
 
@@ -144,7 +147,8 @@ class Orchestrator:
             "warning": (
                 f"Não aprovado após {self.MAX_CYCLES} ciclos "
                 f"(score {score}/{Scorer.MAX_SCORE}, threshold {QUALITY_THRESHOLD}, "
-                f"{len(validation.get('issues') or [])} falta(s) estrutural(is)). "
+                f"{len(validation.get('issues') or [])} falta(s) estrutural(is)/"
+                f"de consistência). "
                 "Revisão manual recomendada."
             ),
         })
